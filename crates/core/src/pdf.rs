@@ -11,7 +11,7 @@ static PDF_OPERATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>> {
     PDF_OPERATIONS
         .lock()
-        .map_err(|_| anyhow::anyhow!("PDF処理の排他制御を取得できません"))
+        .map_err(|_| anyhow::anyhow!(crate::ui_message!("r128")))
 }
 
 pub struct Engine {
@@ -52,7 +52,7 @@ impl Engine {
         let input = self
             .pdfium
             .load_pdf_from_byte_slice(bytes, password)
-            .context("PDFを開けません。パスワードまたはファイルを確認してください")?;
+            .context(crate::i18n::text("r129"))?;
         let editable = match input.permissions().can_assemble_document() {
             Ok(assemble) => assemble && input.permissions().can_add_or_modify_text_annotations()?,
             Err(PdfiumError::UnknownPdfSecurityHandlerRevision) => {
@@ -60,17 +60,17 @@ impl Engine {
                 // recognizes revisions 2–4; AES-256 revisions 5–6 retain these bits.
                 let encrypted = Document::load_mem(bytes)?;
                 let encryption = resolve(&encrypted, encrypted.trailer.get(b"Encrypt")?)
-                    .context("暗号化設定を読み取れません")?
+                    .context(crate::i18n::text("r130"))?
                     .as_dict()?;
                 let revision = encryption.get(b"R")?.as_i64()?;
-                anyhow::ensure!(matches!(revision, 5 | 6), "未対応のPDF保護形式です");
+                anyhow::ensure!(matches!(revision, 5 | 6), crate::ui_message!("r131"));
                 let permissions = encryption.get(b"P")?.as_i64()? as u32;
                 permissions & 1024 != 0 && permissions & 32 != 0
             }
             Err(error) => return Err(error.into()),
         };
-        anyhow::ensure!(editable, "このPDFの保護設定では編集できません");
-        anyhow::ensure!(!input.pages().is_empty(), "PDFにページがありません");
+        anyhow::ensure!(editable, crate::ui_message!("r132"));
+        anyhow::ensure!(!input.pages().is_empty(), crate::ui_message!("r133"));
         let mut clean = self.pdfium.create_new_pdf()?;
         for n in 0..input.pages().len() {
             check(n as usize, input.pages().len() as usize)?;
@@ -132,17 +132,12 @@ impl Engine {
         check: impl Fn(usize, usize) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let _operation = operation_lock()?;
-        anyhow::ensure!(!pages.is_empty(), "空のグループは保存できません");
-        anyhow::ensure!(
-            pages.len() <= u16::MAX as usize,
-            "ページ数が上限を超えています"
-        );
+        anyhow::ensure!(!pages.is_empty(), crate::ui_message!("r134"));
+        anyhow::ensure!(pages.len() <= u16::MAX as usize, crate::ui_message!("r135"));
         let mut out = self.pdfium.create_new_pdf()?;
         for (n, p) in pages.iter().enumerate() {
             check(n, pages.len())?;
-            let bytes = sources
-                .get(&p.source)
-                .context("元PDFが作業データにありません")?;
+            let bytes = sources.get(&p.source).context(crate::i18n::text("r136"))?;
             let source = self.pdfium.load_pdf_from_byte_slice(bytes, None)?;
             out.pages_mut()
                 .copy_page_from_document(&source, p.index as i32, n as i32)?;
@@ -196,11 +191,11 @@ impl Engine {
         let document = self
             .pdfium
             .load_pdf_from_byte_slice(bytes, password)
-            .context("最終PDFを開けません")?;
+            .context(crate::i18n::text("r137"))?;
         let count = document.pages().len() as usize;
         anyhow::ensure!(
             count == expected_pages && count > 0,
-            "出力後のページ数が一致しません"
+            crate::ui_message!("r138")
         );
         for index in 0..count {
             check(index, count)?;
@@ -221,7 +216,7 @@ impl Engine {
             doc.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
         let mut kids = vec![];
         for (i, (w, h)) in [(595, 842), (420, 595)].iter().enumerate() {
-            let content=format!("0.9 0.95 1 rg 30 30 {} {} re f 0.1 0.3 0.6 rg BT /F1 28 Tf 50 {} Td (PDF Toolkit - Page {}) Tj ET",w-60,h-60,h-90,i+1);
+            let content=format!("0.9 0.95 1 rg 30 30 {} {} re f 0.1 0.3 0.6 rg BT /F1 28 Tf 50 {} Td (Koharu PDF - Page {}) Tj ET",w-60,h-60,h-90,i+1);
             let stream = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
             let p=doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages_id,"MediaBox"=>vec![0.into(),0.into(),(*w).into(),(*h).into()],"Resources"=>dictionary!{"Font"=>dictionary!{"F1"=>font}},"Contents"=>stream});
             kids.push(p.into());
@@ -257,7 +252,7 @@ fn annotation_objects(doc: &Document, page: lopdf::ObjectId) -> Vec<Object> {
 fn color(s: &str) -> Result<[u8; 3]> {
     anyhow::ensure!(
         s.len() == 7 && s.starts_with('#') && s.is_ascii(),
-        "色が無効です"
+        crate::ui_message!("r139")
     );
     Ok([
         u8::from_str_radix(&s[1..3], 16)?,
@@ -277,7 +272,7 @@ pub fn comment_image(c: &Comment) -> Result<RgbImage> {
             && c.font_size >= 6.
             && c.font_size <= 144.
             && c.text.len() <= 32000,
-        "コメントのサイズまたは文字数が無効です"
+        crate::ui_message!("r140")
     );
     let bg = color(&c.background)?;
     let fg = color(&c.color)?;

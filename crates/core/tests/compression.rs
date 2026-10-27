@@ -305,6 +305,7 @@ fn compression_pipeline_measures_final_encrypted_bytes_and_bounds_attempts() {
         mode: CompressionMode::Target,
         target_mb: "0.1".into(),
         protect: true,
+        ..Default::default()
     };
     let mut attempts = Vec::new();
     let output = prepare_pdf(&source, &settings, Some("test-only-password"), |n, _| {
@@ -356,6 +357,7 @@ fn compression_off_preserves_bytes_and_unmet_target_requires_acknowledgment() {
         mode: CompressionMode::Target,
         target_mb: "0.000001".into(),
         protect: false,
+        ..Default::default()
     };
     let output = prepare_pdf(&source, &settings, None, |_, _| Ok(())).unwrap();
     assert_eq!(output.report.met_target, Some(false));

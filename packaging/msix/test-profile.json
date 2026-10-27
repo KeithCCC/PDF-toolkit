@@ -1,0 +1,7 @@
+{
+  "IdentityName": "KoharuPDF.Verification",
+  "Publisher": "CN=Koharu PDF Local Test",
+  "PublisherDisplayName": "Koharu PDF Local Verification",
+  "Version": "1.0.0.0",
+  "MinimumVersion": "10.0.19041.0"
+}

@@ -20,6 +20,7 @@ pub enum CompressionMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PdfOutputSettings {
+    pub decorations: crate::decorations::Decorations,
     pub mode: CompressionMode,
     pub target_mb: String,
     pub protect: bool,
@@ -27,6 +28,7 @@ pub struct PdfOutputSettings {
 impl Default for PdfOutputSettings {
     fn default() -> Self {
         Self {
+            decorations: Default::default(),
             mode: CompressionMode::Off,
             target_mb: "10".into(),
             protect: false,
@@ -49,7 +51,7 @@ impl OutputReport {
     pub fn authorize_save(&self, acknowledge_unmet: bool) -> Result<()> {
         anyhow::ensure!(
             self.met_target != Some(false) || acknowledge_unmet,
-            "目標未達のサイズを確認してから保存してください"
+            crate::ui_message!("r141")
         );
         Ok(())
     }
@@ -71,7 +73,7 @@ pub fn prepare_pdf(
         Some(
             password
                 .filter(|p| !p.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("開くパスワードを入力してください"))?,
+                .ok_or_else(|| anyhow::anyhow!(crate::ui_message!("r142")))?,
         )
     } else {
         None
@@ -104,8 +106,12 @@ pub fn prepare_pdf(
     for (i, trial) in trials.iter().enumerate() {
         progress(i, trials.len())?;
         let (plain, label, warnings) = match trial {
-            None => (original.to_vec(), "画質を保持".into(), vec![]),
-            Some((0, _)) => (optimize_lossless(original)?, "可逆最適化".into(), vec![]),
+            None => (original.to_vec(), crate::i18n::text("r143").into(), vec![]),
+            Some((0, _)) => (
+                optimize_lossless(original)?,
+                crate::i18n::text("r144").into(),
+                vec![],
+            ),
             Some((quality, dpi)) => {
                 // RefCell adapts the existing cancellation callback to FnMut progress.
                 let callback = std::cell::RefCell::new(&mut progress);
@@ -114,7 +120,7 @@ pub fn prepare_pdf(
                 })?;
                 (
                     result.bytes,
-                    format!("最大{dpi} dpi / JPEG品質{quality}"),
+                    crate::ui_message!("r145", dpi, quality).to_string(),
                     result.skipped_images,
                 )
             }
@@ -146,7 +152,7 @@ pub fn prepare_pdf(
             &bytes,
             lopdf::LoadOptions::with_password(secret),
         )
-        .map_err(|_| anyhow::anyhow!("最終PDFの認証に失敗しました"))?;
+        .map_err(|_| anyhow::anyhow!(crate::ui_message!("r146")))?;
         let mut plain = Vec::new();
         doc.save_to(&mut plain)?;
         plain

@@ -21,6 +21,7 @@ fn output_settings_migrate_from_v1_and_keep_only_protection_flag() {
         mode: CompressionMode::Target,
         target_mb: "10".into(),
         protect: true,
+        ..Default::default()
     };
     storage::save(&path, &project, &sources).unwrap();
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
@@ -30,7 +31,7 @@ fn output_settings_migrate_from_v1_and_keep_only_protection_flag() {
         .read_to_string(&mut manifest)
         .unwrap();
     let value: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(value["version"], 2);
+    assert_eq!(value["version"], 3);
     assert!(!manifest.contains("password"));
     assert!(
         storage::load(&path).unwrap().0.groups[0]

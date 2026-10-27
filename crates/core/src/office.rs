@@ -17,7 +17,8 @@ pub fn run(config: Value) -> Result<String> {
     run_with_cancel(config, &AtomicBool::new(false))
 }
 pub fn run_with_cancel(mut config: Value, cancel: &AtomicBool) -> Result<String> {
-    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "処理をキャンセルしました");
+    config["locale"] = serde_json::json!(if crate::i18n::english() { "en" } else { "ja" });
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), crate::ui_message!("r002"));
     for key in ["input", "output"] {
         if let Some(path) = config[key].as_str() {
             config[key] = Value::String(if let Some(tail) = path.strip_prefix(r"\\?\UNC\") {
@@ -53,7 +54,10 @@ pub fn run_with_cancel(mut config: Value, cancel: &AtomicBool) -> Result<String>
     .arg(&path)
     .stdout(Stdio::from(std::fs::File::create(&stdout)?))
     .stderr(Stdio::from(std::fs::File::create(&stderr)?));
-    let mut child = cmd.spawn().context("Office連携プロセスを起動できません")?;
+    let mut child = cmd.spawn().context(crate::i18n::choose(
+        "Office連携プロセスを起動できません",
+        "Could not start the Office conversion process",
+    ))?;
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -88,9 +92,12 @@ if($p -and $p.ProcessName -eq $x.name -and $p.StartTime.ToUniversalTime().Ticks 
             let _ = child.kill();
             let _ = child.wait();
             anyhow::bail!(if cancel.load(Ordering::Relaxed) {
-                "処理をキャンセルしました"
+                crate::i18n::choose("処理をキャンセルしました", "Operation cancelled")
             } else {
-                "Officeの処理が180秒以内に終了しませんでした"
+                crate::i18n::choose(
+                    "Officeの処理が180秒以内に終了しませんでした",
+                    "Office did not finish within 180 seconds",
+                )
             });
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -99,10 +106,11 @@ if($p -and $p.ProcessName -eq $x.name -and $p.StartTime.ToUniversalTime().Ticks 
     let err = std::fs::read(stderr)?;
     anyhow::ensure!(
         status.success(),
-        "Office変換に失敗しました: {}",
+        "{}: {}",
+        crate::i18n::choose("Office変換に失敗しました", "Office conversion failed"),
         String::from_utf8_lossy(&err)
     );
-    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "処理をキャンセルしました");
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), crate::ui_message!("r002"));
     Ok(String::from_utf8_lossy(&out)
         .trim()
         .trim_start_matches('\u{feff}')

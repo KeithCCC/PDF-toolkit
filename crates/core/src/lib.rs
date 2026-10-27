@@ -1,6 +1,10 @@
 pub mod compression;
 pub mod convert;
+pub mod decorations;
+pub mod i18n;
 mod image_placement;
+pub mod merge_request;
+mod message_catalog;
 pub mod model;
 pub mod office;
 pub mod output;

@@ -11,6 +11,14 @@ metadata = json.loads(subprocess.check_output([
     'cargo', 'metadata', '--format-version', '1', '--locked',
     '--filter-platform', 'x86_64-pc-windows-msvc'
 ], cwd=root))
+shell_metadata = json.loads(subprocess.check_output([
+    'cargo', 'metadata', '--manifest-path', 'crates/shell-bridge/Cargo.toml',
+    '--format-version', '1', '--locked', '--filter-platform', 'x86_64-pc-windows-msvc'
+], cwd=root))
+metadata['packages'] = list({
+    (p['name'], p['version']): p
+    for p in metadata['packages'] + shell_metadata['packages']
+}.values())
 rows = ['# Third-party dependencies', '', 'Generated from Cargo.lock and package-lock.json.', '',
         '| Package | License declaration | Repository |', '|---|---|---|']
 def collect(name, directory, license_label='', repository=''):

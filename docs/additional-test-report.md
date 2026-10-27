@@ -55,10 +55,44 @@ Windows上の実Tauri/WebView2アプリ（検証専用ID `lab.dailyai.pdf-toolki
 
 時間はコアの候補生成、メモリは試料生成を含むテストプロセスをWindowsで測定。実スキャン原稿の多様性やアプリ全体のピークは別途測定が必要。記録は `output/verification/100-page-performance.json` と `100-page-memory.json`。
 
-## 現在の制限（2026-09-21更新）
+## 前回時点の制限（2026-09-21・このタスク開始前）
 
 - GUI統合は検証ビルドに含む。リリース実行ファイル・インストーラーは未更新。
 - 画像再圧縮は8bit DeviceRGBに限定。透明度・特殊色空間・注釈等は保持。Type3フォント・Pattern・解析困難な配置ではDPI縮小を行わず理由を表示。
 - 番号・透かし、Explorer連携と登録・解除は未実装。
 - 同じ出力設定の再適用でもUndo履歴が増える軽微な指摘を記録。機能上の重要指摘は修正済み。
 - 実ユーザー文書や別のWindows環境での統合受入は未実施。
+
+
+## 2026-09-21 継続実行：v0.2.0
+
+### 今回実行した検証
+
+- `cargo test --workspace --no-default-features`：53件成功、性能試験1件は通常実行対象外。`cargo clippy --workspace --all-targets -- -D warnings`、fmt、TypeScript/Vite成功。
+- Shell独立crate：2件、clippy/fmt、x64リリースDLL、実COMによる2/20/100/2ファイル・317文字の日本語/空白パス。長いパスはShellが返した短縮別名の正規化後ファイル同一性で確認。詳細 `shell-bridge.md`。
+- `verify-decorations.mjs`：専用IDの実TauriアプリでUndo/Redo、保存/再開、PDF/DOCX/XLSX、装飾＋圧縮＋AES-256、最終bytes一致。
+- MuPDFで保護PDFを正しいパスワードだけで開けること、元の検索テキスト、番号・日本語透かしの描画を確認。DOCX/XLSXは各2ページ画像を抽出して確認。ページ全体を装飾のために画像化せず、透過文字画像を独立Formとして追加。
+- `verify-merge.mjs`：起動済みアプリへ複数依頼、重複配送、自然順、選択順、失敗時に作業不変、元グループ保持、100ファイル→200ページ。
+- `verify-merge-ui.mjs`：モーダル内の進捗/キャンセル、重複操作時busy維持、複数グループの保存済み装飾が維持されること。
+- 装飾のCropBox・回転・UserUnit・可視領域交差、対象ID・コピー・保存、再生成で二重描画しないことをRustテスト。
+- 読み込み中で削除できない受付ファイルではエラーを返し、依頼を保持。全入力成功前に作業を変更しないテスト。
+- `npm run tauri -- build`：v0.2.0 NSIS生成成功。WebView2オフラインインストーラー、PDFium、内容ハッシュ名のShell DLL、ライセンスを同梱。
+- 新規導入の終了コード0。登録済みCoCreateInstance + IShellItemArrayで配布版を起動し、2つの対象PDFが1つの依頼として届いた。通常アプリの既存復旧データは開いたり破棄したりしていない。
+
+### 現在の制限
+
+- 実Explorerの右クリックメニューを操作する受入、Windows 11各環境、OS再起動をまたぐロード中DLLの解除は未検証。COM配送試験と実Explorer操作を同一視しない。
+- 装飾の日本語文字は同梱Noto Sans JPで作る透過画像。元PDF本文は検索可能だが、追加した装飾文字自体は検索テキストではない。余白・サイズは物理ptへ換算し、収まらなければ縮小する。
+- 手元PCの自動試験の結果であり、別PC、実プリンター、実業務文書の網羅検証ではない。
+- 同じ出力設定の再適用でもUndo履歴が増える既知の軽微事項は維持。
+
+
+### 最終インストーラー検証
+
+- 新規導入・同版再導入・0.1.0から0.2.0への更新：終了コード0。ユーザー単位の登録は1つ。
+- 導入EXEの差分はTauriのbundle marker `UNK`→`NSS`の3 bytesだけで、これを正規化すると最終release EXEと完全一致。
+- 更新後の登録済みCOMから20ファイルを渡し、導入アプリで1依頼・全20件・エラー0を確認。2件の新規起動試験と別に実施。
+- アンインストール終了コード0。対象のメニュー登録・CLSID登録・導入EXEが消えた。Explorer強制終了はしていない。
+- 配布物：`target/release/bundle/nsis/PDF Toolkit_0.2.0_x64-setup.exe`
+- サイズ：226,493,460 bytes。SHA-256：`66fbdf750259f0e65606bd4e4909ef0fe70bc55ff14ba123f9585ba2d54876e4`。
+- 実Explorer操作が未確認のため、追加開発進捗は85％。機能実装/COM/アプリ/配布試験の成功を、実右クリックの受入完了とは扱わない。

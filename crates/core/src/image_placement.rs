@@ -6,11 +6,11 @@ use std::collections::{HashMap, HashSet};
 type Matrix = [f64; 6];
 const IDENTITY: Matrix = [1., 0., 0., 1., 0., 0.];
 fn matrix(values: &[Object]) -> Result<Matrix> {
-    anyhow::ensure!(values.len() == 6, "配置行列が不正です");
+    anyhow::ensure!(values.len() == 6, crate::ui_message!("r091"));
     let mut result = IDENTITY;
     for (out, value) in result.iter_mut().zip(values) {
         *out = value.as_float()? as f64;
-        anyhow::ensure!(out.is_finite(), "配置行列が不正です");
+        anyhow::ensure!(out.is_finite(), crate::ui_message!("r091"));
     }
     Ok(result)
 }
@@ -31,7 +31,7 @@ fn resources(doc: &Document, page: ObjectId) -> Result<Dictionary> {
     let mut id = page;
     let mut seen = HashSet::new();
     loop {
-        anyhow::ensure!(seen.insert(id), "ページ親参照が循環しています");
+        anyhow::ensure!(seen.insert(id), crate::ui_message!("r092"));
         let dict = doc.get_object(id)?.as_dict()?;
         if let Ok(value) = dict.get(b"Resources") {
             return Ok(resolve(doc, value)?.as_dict()?.clone());
@@ -56,38 +56,32 @@ impl Scan<'_> {
         initial: Matrix,
         depth: usize,
     ) -> Result<()> {
-        anyhow::ensure!(depth <= 32, "Formの入れ子が深いため解像度を保持しました");
+        anyhow::ensure!(depth <= 32, crate::ui_message!("r093"));
         // Type3 glyphs and patterns can draw an image through paths other than Do.
         if let Ok(fonts) = resources.get(b"Font") {
             for (_, font) in resolve(self.doc, fonts)?.as_dict()?.iter() {
                 let font = resolve(self.doc, font)?.as_dict()?;
                 anyhow::ensure!(
                     font.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Type3"),
-                    "Type3フォントを含むため解像度を保持しました"
+                    crate::ui_message!("r094")
                 );
             }
         }
-        anyhow::ensure!(
-            !resources.has(b"Pattern"),
-            "パターンを含むため解像度を保持しました"
-        );
+        anyhow::ensure!(!resources.has(b"Pattern"), crate::ui_message!("r095"));
         let mut ctm = initial;
         let mut stack = Vec::new();
         for op in Content::decode(bytes)?.operations {
             self.operations += 1;
-            anyhow::ensure!(
-                self.operations <= 1_000_000,
-                "配置の解析上限を超えたため解像度を保持しました"
-            );
+            anyhow::ensure!(self.operations <= 1_000_000, crate::ui_message!("r096"));
             match op.operator.as_str() {
                 "q" => stack.push(ctm),
-                "Q" => ctm = stack.pop().context("画像配置の復元が不正です")?,
+                "Q" => ctm = stack.pop().context(crate::i18n::text("r097"))?,
                 "cm" => ctm = multiply(ctm, matrix(&op.operands)?),
                 "Do" => {
                     let name = op
                         .operands
                         .first()
-                        .context("XObject名がありません")?
+                        .context(crate::i18n::text("r098"))?
                         .as_name()?;
                     let objects = resolve(self.doc, resources.get(b"XObject")?)?.as_dict()?;
                     let id = objects.get(name)?.as_reference()?;
@@ -97,14 +91,14 @@ impl Scan<'_> {
                             let (w, h) = (ctm[0].hypot(ctm[1]), ctm[2].hypot(ctm[3]));
                             anyhow::ensure!(
                                 w.is_finite() && h.is_finite() && w > 0. && h > 0.,
-                                "画像配置の寸法が不正です"
+                                crate::ui_message!("r099")
                             );
                             let size = self.sizes.entry(id).or_insert((0., 0.));
                             size.0 = size.0.max(w);
                             size.1 = size.1.max(h);
                         }
                         b"Form" => {
-                            anyhow::ensure!(self.active.insert(id), "Form参照が循環しています");
+                            anyhow::ensure!(self.active.insert(id), crate::ui_message!("r100"));
                             let transform = match stream.dict.get(b"Matrix") {
                                 Ok(value) => matrix(value.as_array()?)?,
                                 Err(_) => IDENTITY,
@@ -126,13 +120,13 @@ impl Scan<'_> {
                             )?;
                             self.active.remove(&id);
                         }
-                        _ => anyhow::bail!("未対応XObjectのため解像度を保持しました"),
+                        _ => anyhow::bail!(crate::ui_message!("r101")),
                     }
                 }
                 _ => {}
             }
         }
-        anyhow::ensure!(stack.is_empty(), "画像配置の保存と復元が一致しません");
+        anyhow::ensure!(stack.is_empty(), crate::ui_message!("r102"));
         Ok(())
     }
 }
@@ -150,7 +144,7 @@ pub(crate) fn image_sizes(doc: &Document) -> Result<HashMap<ObjectId, (f64, f64)
             Ok(value) => value.as_float()? as f64,
             Err(_) => 1.,
         };
-        anyhow::ensure!(unit.is_finite() && unit > 0., "UserUnitが不正です");
+        anyhow::ensure!(unit.is_finite() && unit > 0., crate::ui_message!("r103"));
         scan.walk(
             &doc.get_page_content_with_limit(*id, 32 * 1024 * 1024)?,
             &resources(doc, *id)?,

@@ -18,7 +18,7 @@ function Register-OfficeProcess {
  [void][PdfToolkitWindow]::GetWindowThreadProcessId($windowHandle,[ref]$officeId)
  $process=Get-Process -Id $officeId
  $script:owned=($existing -notcontains $officeId) -and ($process.ProcessName -eq $processName)
- if(-not $script:owned){throw '既存のOfficeとは別の変換プロセスを開始できませんでした。'}
+ if(-not $script:owned){if($cfg.locale -eq 'en'){throw 'Could not start a conversion process separate from existing Office sessions.'}else{throw '既存のOfficeとは別の変換プロセスを開始できませんでした。'}}
  if($cfg.pidFile){@{id=$process.Id;ticks=$process.StartTime.ToUniversalTime().Ticks;name=$processName}|ConvertTo-Json -Compress | Set-Content -LiteralPath $cfg.pidFile -Encoding UTF8}
 }
 try{

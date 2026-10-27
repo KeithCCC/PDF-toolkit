@@ -12,11 +12,8 @@ pub struct CompressionResult {
 }
 
 fn load(bytes: &[u8]) -> Result<Document> {
-    let document = Document::load_mem(bytes).context("圧縮するPDFを読み込めません")?;
-    anyhow::ensure!(
-        !document.is_encrypted(),
-        "圧縮前にPDFのパスワードを解除してください"
-    );
+    let document = Document::load_mem(bytes).context(crate::i18n::text("r051"))?;
+    anyhow::ensure!(!document.is_encrypted(), crate::ui_message!("r052"));
     Ok(document)
 }
 
@@ -80,8 +77,7 @@ fn image_pixels(stream: &Stream) -> Result<(Vec<u8>, u32, u32)> {
     ] {
         anyhow::ensure!(
             !stream.dict.has(key),
-            "{}付き画像は保持しました",
-            String::from_utf8_lossy(key)
+            crate::ui_message!("r053", String::from_utf8_lossy(key))
         );
     }
     anyhow::ensure!(
@@ -90,7 +86,7 @@ fn image_pixels(stream: &Stream) -> Result<(Vec<u8>, u32, u32)> {
             .get(b"ImageMask")
             .and_then(Object::as_bool)
             .unwrap_or(false),
-        "ImageMask画像は保持しました"
+        crate::ui_message!("r054")
     );
     anyhow::ensure!(
         stream
@@ -99,7 +95,7 @@ fn image_pixels(stream: &Stream) -> Result<(Vec<u8>, u32, u32)> {
             .and_then(Object::as_name)
             .ok()
             == Some(b"DeviceRGB"),
-        "DeviceRGB以外の画像は保持しました"
+        crate::ui_message!("r055")
     );
     anyhow::ensure!(
         stream
@@ -108,16 +104,16 @@ fn image_pixels(stream: &Stream) -> Result<(Vec<u8>, u32, u32)> {
             .and_then(Object::as_i64)
             .ok()
             == Some(8),
-        "8bit以外の画像は保持しました"
+        crate::ui_message!("r056")
     );
     let width = u32::try_from(stream.dict.get(b"Width")?.as_i64()?)?;
     let height = u32::try_from(stream.dict.get(b"Height")?.as_i64()?)?;
     let count = (width as u64)
         .checked_mul(height as u64)
-        .context("画像サイズが不正です")?;
+        .context(crate::i18n::text("r057"))?;
     anyhow::ensure!(
         width > 0 && height > 0 && count <= 40_000_000,
-        "画像サイズが対応範囲外です"
+        crate::ui_message!("r058")
     );
     let expected = usize::try_from(count * 3)?;
     let filters = stream.filters().unwrap_or_default();
@@ -125,7 +121,7 @@ fn image_pixels(stream: &Stream) -> Result<(Vec<u8>, u32, u32)> {
         let reader = ImageReader::with_format(Cursor::new(&stream.content), ImageFormat::Jpeg);
         anyhow::ensure!(
             reader.into_dimensions()? == (width, height),
-            "画像の寸法情報が一致しません"
+            crate::ui_message!("r059")
         );
         image::load_from_memory_with_format(&stream.content, ImageFormat::Jpeg)?
             .to_rgb8()
@@ -133,9 +129,9 @@ fn image_pixels(stream: &Stream) -> Result<(Vec<u8>, u32, u32)> {
     } else if filters.is_empty() || filters == [b"FlateDecode".as_slice()] {
         stream.get_plain_content_with_limit(expected)?
     } else {
-        anyhow::bail!("未対応の画像フィルターは保持しました")
+        anyhow::bail!(crate::ui_message!("r060"))
     };
-    anyhow::ensure!(pixels.len() == expected, "画像のデータ長が一致しません");
+    anyhow::ensure!(pixels.len() == expected, crate::ui_message!("r061"));
     Ok((pixels, width, height))
 }
 
@@ -155,12 +151,9 @@ pub fn recompress_rgb_images_at_dpi(
 ) -> Result<CompressionResult> {
     anyhow::ensure!(
         dpi.is_none_or(|d| (36..=600).contains(&d)),
-        "解像度は36～600dpiで指定してください"
+        crate::ui_message!("r062")
     );
-    anyhow::ensure!(
-        (1..=100).contains(&quality),
-        "JPEG品質は1～100で指定してください"
-    );
+    anyhow::ensure!((1..=100).contains(&quality), crate::ui_message!("r063"));
     check()?;
     let mut document = load(bytes)?;
     let mut annotation_roots = Vec::new();
@@ -180,7 +173,7 @@ pub fn recompress_rgb_images_at_dpi(
             let Ok(parent) = dictionary.get(b"Parent").and_then(Object::as_reference) else {
                 break;
             };
-            anyhow::ensure!(ancestors.insert(parent), "ページの親参照が循環しています");
+            anyhow::ensure!(ancestors.insert(parent), crate::ui_message!("r064"));
             dictionary = document.get_object(parent)?.as_dict()?;
         }
     }
@@ -213,7 +206,7 @@ pub fn recompress_rgb_images_at_dpi(
         match crate::image_placement::image_sizes(&document) {
             Ok(sizes) => sizes,
             Err(error) => {
-                skipped_images.push(format!("解像度を保持しました：{error}"));
+                skipped_images.push(crate::ui_message!("r065", error).to_string());
                 Default::default()
             }
         }
@@ -232,7 +225,7 @@ pub fn recompress_rgb_images_at_dpi(
             continue;
         }
         if protected.contains(id) {
-            skipped_images.push("注釈またはマスクから参照される画像は保持しました".into());
+            skipped_images.push(crate::i18n::text("r066").into());
             continue;
         }
         let (mut pixels, mut width, mut height) = match image_pixels(stream) {
@@ -247,7 +240,7 @@ pub fn recompress_rgb_images_at_dpi(
             let target_h = (h * dpi as f64 / 72.).ceil().clamp(1., height as f64) as u32;
             if (target_w, target_h) != (width, height) {
                 let rgb = image::RgbImage::from_raw(width, height, pixels)
-                    .context("画像サイズが不正です")?;
+                    .context(crate::i18n::text("r057"))?;
                 pixels = image::imageops::resize(
                     &rgb,
                     target_w,

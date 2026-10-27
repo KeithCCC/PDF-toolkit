@@ -3,6 +3,7 @@
 > 作成日：2026-09-20。既存Basic版へ追加するための指示書。実装状況は `docs/additional-progress.md` を参照。
 > ユーザー指定：①目標サイズ指定付きPDF圧縮、②ページ番号・透かし・パスワード、③Explorer右クリックからの結合。
 > 未指定の細部は本書の「推奨初期仕様」として具体化した。最新のユーザー指示を優先する。
+> 2026-09-21：参照タスクの保存済みプロンプトを確認し、このタスクで残りの実装を継続。既存の圧縮・目標容量・パスワードGUIは引き継ぐ。
 
 ---
 
@@ -10,7 +11,7 @@
 
 ## 1. 前提と既存実装
 
-1. `AGENTS.md`、Git状態、`01_Requirements.md`、`02_Development_Prompt.md`、`README.md`、`docs/technical-decisions.md`、`docs/requirements-matrix.md`、`docs/test-repor　t.md`、既存ソースを確認する。過去の検証記録は今回の変更後の成功証拠として流用しない。
+1. `AGENTS.md`、Git状態、`01_Requirements.md`、`02_Development_Prompt.md`、`README.md`、`docs/technical-decisions.md`、`docs/requirements-matrix.md`、`docs/test-report.md`、既存ソースを確認する。過去の検証記録は今回の変更後の成功証拠として流用しない。
 2. 既存要件で対象外だった圧縮・ページ番号・透かしは、今回の依頼により対象へ変更する。ほかの対象外項目を自動的に追加しない。`refinement.md` は未入手であることを引き継ぎ、存在しない補足要件を推測しない。
 3. Rust＋Tauriを継続する。PDF処理・出力条件・容量判定・暗号化・ファイル操作・Explorer連携の主要処理はRust側で担当する。Web UIは表示と入力を担当する。
 4. GUIのLook and FeelはKoharuに合わせる。現在のライト・ダーク・システムテーマ、配色、文字、余白、角丸、ダイアログ、フォーカス表示を継承する。参照元は `C:/Development/projects/rust-text-editor/src/styles.css`。参照先が変わっている場合は既存UIと技術判断の記録を確認する。

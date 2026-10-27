@@ -2806,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "pdf-toolkit"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2817,12 +2817,13 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
  "uuid",
 ]
 
 [[package]]
 name = "pdf-toolkit-core"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

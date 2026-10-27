@@ -139,7 +139,7 @@ header {
   padding: 9px 18px;
 }
 .menubar {
-  height: 49px;
+  min-height: 49px;
   border-bottom: 1px solid var(--border);
 }
 .brand {
@@ -742,3 +742,16 @@ dialog .hint {
 .comparison figure { margin: 0; overflow: auto; max-height: 42vh; background: var(--active-bg); padding: 10px; }
 .comparison figcaption { margin-bottom: 8px; font-weight: 600; }
 .comparison img { display: block; max-width: none; }
+
+.merge-file { border:1px solid var(--border); padding:12px; margin:8px 0; border-radius:6px; overflow-wrap:anywhere; }
+.merge-file p { margin:4px 0; font-size:12px; }
+
+.merge-drag { touch-action:none; cursor:grab; }
+
+.brand .app-icon { width: 28px; height: 28px; object-fit: contain; flex: none; }
+.license-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; font-size: 12px; }
+.data-path { overflow-wrap: anywhere; }
+.menubar, .menus, .edit-toolbar { flex-wrap: wrap; }
+button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focus-visible { outline: 3px solid var(--focus-ring, #1670cb); outline-offset: 2px; }
+@media (max-width: 1000px) { footer > span:nth-child(2) { display: none; } .brand { margin-right: 8px; } }
+@media (forced-colors: active) { .page-card.selected { outline: 3px solid Highlight; } button { border: 1px solid ButtonText; } }

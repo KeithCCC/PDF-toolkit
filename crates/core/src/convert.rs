@@ -25,7 +25,7 @@ fn relationships(items: &[(String, String, String)]) -> String {
 pub fn office_document(format: &str, images: &[(Vec<u8>, f32, f32)]) -> Result<Vec<u8>> {
     anyhow::ensure!(
         !images.is_empty() && ["docx", "xlsx"].contains(&format),
-        "変換形式またはページ数が無効です"
+        crate::ui_message!("r067")
     );
     let mut zip = ZipWriter::new(Cursor::new(vec![]));
     let mut types=String::from("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/>");
@@ -166,7 +166,7 @@ fn descendant<'a, 'b>(
 fn compose_page(image: &[u8], page: (f32, f32), rect: (f32, f32, f32, f32)) -> Result<Vec<u8>> {
     let scale = 800. / page.0;
     let height = (page.1 * scale).round() as u32;
-    anyhow::ensure!(height > 0 && height < 12000, "ページサイズが不正です");
+    anyhow::ensure!(height > 0 && height < 12000, crate::ui_message!("r068"));
     let mut canvas = image::RgbImage::from_pixel(800, height, image::Rgb([255, 255, 255]));
     let img = image::load_from_memory(image)?.to_rgb8();
     let resized = image::imageops::resize(
@@ -222,10 +222,7 @@ pub fn preview_images(bytes: &[u8], format: &str) -> Result<Vec<Vec<u8>>> {
                     .text()
                     .unwrap_or("0")
                     .parse()?;
-                anyhow::ensure!(
-                    pending.is_none(),
-                    "1ページに複数の画像がある文書には未対応です"
-                );
+                anyhow::ensure!(pending.is_none(), crate::ui_message!("r069"));
                 pending = Some((
                     zip_bytes(&mut zip, &format!("word/{target}"))?,
                     (
@@ -240,7 +237,7 @@ pub fn preview_images(bytes: &[u8], format: &str) -> Result<Vec<Vec<u8>>> {
                 let size = descendant(section, "pgSz")?;
                 let (image, rect) = pending
                     .take()
-                    .ok_or_else(|| anyhow::anyhow!("画像のないページです"))?;
+                    .ok_or_else(|| anyhow::anyhow!(crate::ui_message!("r070")))?;
                 result.push(compose_page(
                     &image,
                     (attr(size, "w")? / 20., attr(size, "h")? / 20.),
@@ -248,7 +245,7 @@ pub fn preview_images(bytes: &[u8], format: &str) -> Result<Vec<Vec<u8>>> {
                 )?);
             }
         }
-        anyhow::ensure!(pending.is_none(), "セクション情報がありません");
+        anyhow::ensure!(pending.is_none(), crate::ui_message!("r071"));
     } else if format == "xlsx" {
         for n in 1.. {
             let sheet = match zip_bytes(&mut zip, &format!("xl/worksheets/sheet{n}.xml")) {
@@ -260,7 +257,7 @@ pub fn preview_images(bytes: &[u8], format: &str) -> Result<Vec<Vec<u8>>> {
             anyhow::ensure!(
                 setup.attribute("fitToWidth") == Some("1")
                     && setup.attribute("fitToHeight") == Some("1"),
-                "印刷設定は1ページに収まる必要があります"
+                crate::ui_message!("r072")
             );
             let drawing =
                 String::from_utf8(zip_bytes(&mut zip, &format!("xl/drawings/drawing{n}.xml"))?)?;
@@ -284,18 +281,18 @@ pub fn preview_images(bytes: &[u8], format: &str) -> Result<Vec<Vec<u8>>> {
             let rid = blip
                 .attributes()
                 .find(|a| a.name() == "embed")
-                .ok_or_else(|| anyhow::anyhow!("画像参照がありません"))?
+                .ok_or_else(|| anyhow::anyhow!(crate::ui_message!("r073")))?
                 .value();
             let target = rels
                 .descendants()
                 .find(|n| n.attribute("Id") == Some(rid))
                 .and_then(|n| n.attribute("Target"))
-                .ok_or_else(|| anyhow::anyhow!("画像の関連付けがありません"))?;
+                .ok_or_else(|| anyhow::anyhow!(crate::ui_message!("r074")))?;
             let path = format!(
                 "xl/{}",
                 target
                     .strip_prefix("../")
-                    .ok_or_else(|| anyhow::anyhow!("画像パスが不正です"))?
+                    .ok_or_else(|| anyhow::anyhow!(crate::ui_message!("r075")))?
             );
             result.push(compose_page(
                 &zip_bytes(&mut zip, &path)?,
@@ -304,8 +301,8 @@ pub fn preview_images(bytes: &[u8], format: &str) -> Result<Vec<Vec<u8>>> {
             )?);
         }
     } else {
-        anyhow::bail!("変換形式が不正です");
+        anyhow::bail!(crate::ui_message!("r008"));
     }
-    anyhow::ensure!(!result.is_empty(), "変換結果にページがありません");
+    anyhow::ensure!(!result.is_empty(), crate::ui_message!("r076"));
     Ok(result)
 }

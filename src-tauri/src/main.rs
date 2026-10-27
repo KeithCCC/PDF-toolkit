@@ -19,6 +19,10 @@ use std::{
     },
 };
 use tauri::{Emitter, Manager};
+mod merge_queue;
+mod settings;
+#[path = "../../shared/windows_context.rs"]
+mod windows_context;
 #[derive(Default)]
 struct Session {
     project: Project,
@@ -36,17 +40,33 @@ struct Session {
     recovery_error: Option<String>,
 }
 struct State {
+    inbox: Mutex<merge_queue::Inbox>,
     session: Mutex<Session>,
     cancel: AtomicBool,
     busy: AtomicBool,
     dll: PathBuf,
     recovery: PathBuf,
+    settings: Mutex<settings::Settings>,
+    settings_error: Option<String>,
+}
+fn save_recovery(state: &State, session: &Session) -> Option<String> {
+    match state.settings.lock() {
+        Ok(settings) if settings.autosave => {
+            storage::save(&state.recovery, &session.project, &session.sources)
+                .err()
+                .map(|e| e.to_string())
+        }
+        Ok(_) => None,
+        Err(_) => Some("Settings are unavailable".into()),
+    }
 }
 fn uri(b: Vec<u8>) -> String {
     format!("data:image/png;base64,{}", STANDARD.encode(b))
 }
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
-    v[key].as_str().context(format!("{key} がありません"))
+    v[key]
+        .as_str()
+        .context(pdf_toolkit_core::ui_message!("r000", key).to_string())
 }
 fn strings(v: &Value, key: &str) -> Vec<String> {
     v[key]
@@ -81,7 +101,7 @@ fn authorize_output(s: &Session, request: &Value) -> Result<()> {
             .as_deref()
             .is_some_and(|token| Some(token) == request["token"].as_str())
             && !s.pending.is_empty(),
-        "出力結果が更新されました。もう一度確認してください"
+        pdf_toolkit_core::ui_message!("r001")
     );
     for report in &s.output_reports {
         report.authorize_save(request["acknowledgeUnmet"].as_bool().unwrap_or(false))?;
@@ -139,7 +159,10 @@ fn import_bytes(
 ) -> Result<()> {
     let source = model::id();
     let (data, mut pages) = e.import_checked(bytes, password, &source, |_, _| {
-        anyhow::ensure!(!cancel.load(Ordering::Relaxed), "処理をキャンセルしました");
+        anyhow::ensure!(
+            !cancel.load(Ordering::Relaxed),
+            pdf_toolkit_core::ui_message!("r002")
+        );
         Ok(())
     })?;
     for page in &mut pages {
@@ -164,19 +187,104 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
     let mut s = state
         .session
         .lock()
-        .map_err(|_| anyhow::anyhow!("作業データを取得できません"))?;
+        .map_err(|_| anyhow::anyhow!(pdf_toolkit_core::ui_message!("r003")))?;
     let progress = |message: &str, percent: u32| {
         let _ = app.emit("job-progress", json!({"message":message,"percent":percent}));
     };
     let check = || -> Result<()> {
         anyhow::ensure!(
             !state.cancel.load(Ordering::Relaxed),
-            "処理をキャンセルしました"
+            pdf_toolkit_core::ui_message!("r002")
         );
         Ok(())
     };
     if op == "state" {
         return Ok(snapshot(&s));
+    }
+    if op == "settings" {
+        return Ok(json!({
+            "settings": state.settings.lock().map_err(|_| anyhow::anyhow!("Settings unavailable"))?.clone(),
+            "warning":state.settings_error,
+            "version":env!("CARGO_PKG_VERSION"),
+            "packageFamily":windows_context::package_family(),
+            "channel":windows_context::CHANNEL,
+            "osLocale":if windows_context::os_japanese(){"ja-JP"}else{"en-US"},
+            "recoveryPath":state.recovery,
+            "recoveryBytes":std::fs::metadata(&state.recovery).map(|m|m.len()).unwrap_or(0)
+        }));
+    }
+    if op == "licenses" {
+        fn collect(path: &std::path::Path, text: &mut String) -> Result<()> {
+            let mut entries = std::fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    collect(&entry.path(), text)?;
+                } else if kind.is_file() {
+                    text.push_str(&format!(
+                        "\n\n--- {} ---\n",
+                        entry.file_name().to_string_lossy()
+                    ));
+                    text.push_str(&String::from_utf8_lossy(&std::fs::read(entry.path())?));
+                }
+            }
+            Ok(())
+        }
+        let mut text = String::new();
+        collect(&app.path().resource_dir()?.join("licenses"), &mut text)?;
+        return Ok(json!(text));
+    }
+    if op == "migrate_recovery" {
+        anyhow::ensure!(
+            windows_context::CHANNEL == "msix-store",
+            "Migration is only available in the Store channel"
+        );
+        let source =
+            PathBuf::from(std::env::var_os("USERPROFILE").context("User profile is unavailable")?)
+                .join("AppData/Local/lab.dailyai.pdf-toolkit/recovery.pdftk");
+        settings::migrate_recovery(&source, &state.recovery)?;
+        return Ok(Value::Null);
+    }
+    if op == "save_settings" {
+        let next: settings::Settings = serde_json::from_value(v["settings"].clone())?;
+        let mut current = state
+            .settings
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Settings unavailable"))?;
+        settings::update(
+            &state.recovery.with_file_name("settings.json"),
+            &mut current,
+            next,
+            || storage::save(&state.recovery, &s.project, &s.sources),
+        )?;
+        if current.autosave {
+            s.recovery_error = None;
+        }
+        return Ok(json!(*current));
+    }
+    if op == "clear_recovery" {
+        anyhow::ensure!(
+            v["confirmed"] == true,
+            "Recovery deletion requires confirmation"
+        );
+        let mut current = state
+            .settings
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Settings unavailable"))?;
+        let next = settings::Settings {
+            autosave: false,
+            ..current.clone()
+        };
+        settings::save(&state.recovery.with_file_name("settings.json"), &next)?;
+        *current = next;
+        match std::fs::remove_file(&state.recovery) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        s.recovery_error = None;
+        return Ok(Value::Null);
     }
     if op == "detect" {
         return Ok(serde_json::from_str(&office::run(
@@ -191,6 +299,13 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let e = Engine::new(&state.dll)?;
+    if op == "merge_inspect" {
+        return merge_queue::inspect(state, &e, &v);
+    }
+    if op == "merge_dismiss" {
+        merge_queue::complete(state, field(&v, "id")?)?;
+        return Ok(Value::Null);
+    }
     if op == "thumbnail" {
         let pid = field(&v, "id")?;
         let p = s
@@ -199,10 +314,12 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             .iter()
             .flat_map(|g| &g.pages)
             .find(|p| p.id == pid)
-            .context("ページがありません")?;
+            .context(pdf_toolkit_core::i18n::text("r004"))?;
         let width = v["width"].as_i64().unwrap_or(250) as i32;
         return Ok(json!(uri(e.render(
-            s.sources.get(&p.source).context("PDFがありません")?,
+            s.sources
+                .get(&p.source)
+                .context(pdf_toolkit_core::i18n::text("r005"))?,
             p.index,
             width,
             true
@@ -219,7 +336,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         )?)?);
     }
     if op == "prepare_office" {
-        progress("OfficeでPDFに変換中…", 10);
+        progress(pdf_toolkit_core::i18n::text("r006"), 10);
         let path = field(&v, "path")?;
         let dir = std::env::temp_dir().join(format!("pdftk-{}.pdf", model::id()));
         let result = office::run_with_cancel(
@@ -240,7 +357,10 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         return Ok(json!({"preview":preview,"pages":pages.len()}));
     }
     if op == "office_preview" {
-        let (_, bytes) = s.pending_import.as_ref().context("変換結果がありません")?;
+        let (_, bytes) = s
+            .pending_import
+            .as_ref()
+            .context(pdf_toolkit_core::i18n::text("r007"))?;
         return Ok(json!(uri(e.render(
             bytes,
             v["index"].as_u64().unwrap_or(0) as u16,
@@ -253,7 +373,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         let format = field(&v, "format")?;
         anyhow::ensure!(
             ["pdf", "docx", "xlsx"].contains(&format),
-            "変換形式が不正です"
+            pdf_toolkit_core::ui_message!("r008")
         );
         let gids = strings(&v, "groups");
         let groups: Vec<_> = s
@@ -263,7 +383,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             .filter(|g| !g.pages.is_empty() && (gids.is_empty() || gids.contains(&g.id)))
             .cloned()
             .collect();
-        anyhow::ensure!(!groups.is_empty(), "グループがありません");
+        anyhow::ensure!(!groups.is_empty(), pdf_toolkit_core::ui_message!("r009"));
         let mut pending = vec![];
         let mut previews = vec![];
         let mut reports = vec![];
@@ -276,26 +396,28 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             let filename = format!("{}.{format}", g.name.trim_end_matches(".pdf"));
             anyhow::ensure!(
                 used.insert(filename.to_lowercase()),
-                "出力ファイル名が重複しています"
+                pdf_toolkit_core::ui_message!("r010")
             );
             progress(
-                &format!("{} を変換中", g.name),
+                &pdf_toolkit_core::ui_message!("r011", g.name).to_string(),
                 (i * 100 / groups.len()) as u32,
             );
             let pdf = e.export_checked(&g.pages, &s.sources, |n, total| {
                 check()?;
                 progress(
-                    &format!("{}：{} / {} ページ", g.name, n + 1, total),
+                    &pdf_toolkit_core::ui_message!("r012", g.name, n + 1, total).to_string(),
                     (n * 100 / total) as u32,
                 );
                 Ok(())
             })?;
+            let pdf =
+                pdf_toolkit_core::decorations::apply(&pdf, &g.pages, &settings.decorations, check)?;
             let bytes = if format == "pdf" {
                 let output =
                     pipeline::prepare_pdf(&pdf, settings, v["password"].as_str(), |n, total| {
                         check()?;
                         progress(
-                            &format!("{}：圧縮候補 {} / {}", g.name, n, total),
+                            &pdf_toolkit_core::ui_message!("r013", g.name, n, total).to_string(),
                             (n * 100 / total) as u32,
                         );
                         Ok(())
@@ -312,7 +434,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                     |n, total| {
                         check()?;
                         progress(
-                            &format!("{}：最終PDFを検証中 {} / {}", g.name, n, total),
+                            &pdf_toolkit_core::ui_message!("r014", g.name, n, total).to_string(),
                             (n * 100 / total) as u32,
                         );
                         Ok(())
@@ -364,14 +486,21 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             s.output_token
                 .as_deref()
                 .is_some_and(|t| Some(t) == v["token"].as_str()),
-            "出力結果が更新されました"
+            pdf_toolkit_core::ui_message!("r015")
         );
-        let group = v["group"].as_u64().context("グループが不正です")? as usize;
-        let index = v["index"].as_u64().context("ページが不正です")? as usize;
-        let (before, after, count) = s.comparisons.get(group).context("比較データがありません")?;
+        let group = v["group"]
+            .as_u64()
+            .context(pdf_toolkit_core::i18n::text("r016"))? as usize;
+        let index = v["index"]
+            .as_u64()
+            .context(pdf_toolkit_core::i18n::text("r017"))? as usize;
+        let (before, after, count) = s
+            .comparisons
+            .get(group)
+            .context(pdf_toolkit_core::i18n::text("r018"))?;
         anyhow::ensure!(
             index < *count && index <= u16::MAX as usize,
-            "ページが範囲外です"
+            pdf_toolkit_core::ui_message!("r019")
         );
         let width = v["width"].as_i64().unwrap_or(700).clamp(200, 2000) as i32;
         let before = uri(e.render(before, index as u16, width, false)?);
@@ -391,15 +520,15 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
     if op == "finish_export" {
         authorize_output(&s, &v)?;
         let dir = PathBuf::from(field(&v, "path")?);
-        anyhow::ensure!(dir.is_dir(), "保存先フォルダーがありません");
+        anyhow::ensure!(dir.is_dir(), pdf_toolkit_core::ui_message!("r020"));
         let overwrite = v["overwrite"].as_bool().unwrap_or(false);
         let mut written = vec![];
         for (n, b) in &s.pending {
             check()?;
             let path = dir.join(n);
             storage::write_file(&path, b, overwrite, &s.inputs).with_context(|| {
-                format!(
-                    "保存済み：{}。保存できなかったファイル：{}",
+                pdf_toolkit_core::ui_message!(
+                    "r021",
                     written
                         .iter()
                         .map(|p: &PathBuf| p.display().to_string())
@@ -407,6 +536,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                         .join("、"),
                     path.display()
                 )
+                .to_string()
             })?;
             written.push(path);
         }
@@ -417,7 +547,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         let path = PathBuf::from(field(&v, "path")?);
         anyhow::ensure!(
             path.extension().is_some_and(|x| x == "pdftk"),
-            "作業ファイルの拡張子は.pdftkです"
+            pdf_toolkit_core::ui_message!("r022")
         );
         storage::save_checked(&path, &s.project, &s.sources, check)?;
         s.dirty = false;
@@ -432,8 +562,10 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
     let before = s.project.clone();
     clear_output(&mut s);
     match op {
+        "merge_accept" => merge_queue::accept(state, &mut s, &e, &v)?,
         "set_output_settings" => {
             let settings: PdfOutputSettings = serde_json::from_value(v["settings"].clone())?;
+            settings.decorations.validate()?;
             if settings.mode == pipeline::CompressionMode::Target {
                 pdf_toolkit_core::output::TargetSize::from_mb(&settings.target_mb)?;
             }
@@ -443,17 +575,46 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                     && ids
                         .iter()
                         .all(|id| s.project.groups.iter().any(|g| &g.id == id)),
-                "出力対象がありません"
+                pdf_toolkit_core::ui_message!("r023")
             );
             for group in &mut s.project.groups {
                 if ids.contains(&group.id) {
+                    let decorations = group.pdf_settings.decorations.clone();
                     group.pdf_settings = settings.clone();
+                    if v["preserveDecorations"].as_bool().unwrap_or(false) {
+                        group.pdf_settings.decorations = decorations;
+                    }
+                }
+            }
+        }
+        "set_decorations" => {
+            let settings: pdf_toolkit_core::decorations::Decorations =
+                serde_json::from_value(v["settings"].clone())?;
+            settings.validate()?;
+            let ids = strings(&v, "groups");
+            anyhow::ensure!(
+                !ids.is_empty()
+                    && ids
+                        .iter()
+                        .all(|id| s.project.groups.iter().any(|g| &g.id == id)),
+                pdf_toolkit_core::ui_message!("r024")
+            );
+            for group in &mut s.project.groups {
+                if ids.contains(&group.id) {
+                    group.pdf_settings.decorations = settings.clone();
                 }
             }
         }
         "sample" => {
             let b = e.sample()?;
-            import_bytes(&mut s, &e, &b, None, "サンプル.pdf", &state.cancel)?;
+            import_bytes(
+                &mut s,
+                &e,
+                &b,
+                None,
+                pdf_toolkit_core::i18n::text("r025"),
+                &state.cancel,
+            )?;
         }
         "import" => {
             let path = field(&v, "path")?;
@@ -479,7 +640,10 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             }
         }
         "accept_office" => {
-            let (path, b) = s.pending_import.take().context("変換結果がありません")?;
+            let (path, b) = s
+                .pending_import
+                .take()
+                .context(pdf_toolkit_core::i18n::text("r007"))?;
             import_bytes(
                 &mut s,
                 &e,
@@ -552,7 +716,8 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         )?,
         "extract" => {
             let target = model::id();
-            let name = format!("抽出 {}", s.project.groups.len() + 1);
+            let name =
+                pdf_toolkit_core::ui_message!("r026", s.project.groups.len() + 1).to_string();
             let ids = strings(&v, "ids");
             let pdf_settings = s
                 .project
@@ -585,11 +750,14 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 .groups
                 .iter_mut()
                 .find(|g| g.id == gid)
-                .context("グループがありません")?;
+                .context(pdf_toolkit_core::i18n::text("r009"))?;
             let at = v["at"].as_u64().unwrap_or(0) as usize;
-            anyhow::ensure!(at > 0 && at < g.pages.len(), "分割位置が無効です");
+            anyhow::ensure!(
+                at > 0 && at < g.pages.len(),
+                pdf_toolkit_core::ui_message!("r027")
+            );
             let pages = g.pages.split_off(at);
-            let name = format!("{} 分割", g.name);
+            let name = pdf_toolkit_core::ui_message!("r028", g.name).to_string();
             let pdf_settings = g.pdf_settings.clone();
             s.project.groups.push(Group {
                 pdf_settings,
@@ -601,13 +769,13 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         "merge" => {
             let source = field(&v, "source")?;
             let target = field(&v, "target")?;
-            anyhow::ensure!(source != target, "同じグループです");
+            anyhow::ensure!(source != target, pdf_toolkit_core::ui_message!("r029"));
             let ids = s
                 .project
                 .groups
                 .iter()
                 .find(|g| g.id == source)
-                .context("グループがありません")?
+                .context(pdf_toolkit_core::i18n::text("r009"))?
                 .pages
                 .iter()
                 .map(|p| p.id.clone())
@@ -617,7 +785,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 .groups
                 .iter()
                 .find(|g| g.id == target)
-                .context("移動先がありません")?
+                .context(pdf_toolkit_core::i18n::text("r030"))?
                 .pages
                 .len();
             model::transfer(&mut s.project, &ids, target, at, false)?;
@@ -630,7 +798,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 .groups
                 .iter_mut()
                 .find(|g| Some(g.id.as_str()) == v["id"].as_str())
-                .context("グループがありません")?
+                .context(pdf_toolkit_core::i18n::text("r009"))?
                 .name = name.into();
         }
         "remove_group" => {
@@ -646,13 +814,13 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 .iter_mut()
                 .flat_map(|g| &mut g.pages)
                 .find(|p| Some(p.id.as_str()) == v["page"].as_str())
-                .context("ページがありません")?;
+                .context(pdf_toolkit_core::i18n::text("r004"))?;
             anyhow::ensure!(
                 c.x >= 0.
                     && c.y >= 0.
                     && c.x + c.width <= p.width + 0.1
                     && c.y + c.height <= p.height + 0.1,
-                "コメントをページ内に配置してください"
+                pdf_toolkit_core::ui_message!("r031")
             );
             if c.id.is_empty() {
                 c.id = model::id();
@@ -667,7 +835,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 .iter_mut()
                 .flat_map(|g| &mut g.pages)
                 .find(|p| Some(p.id.as_str()) == v["page"].as_str())
-                .context("ページがありません")?;
+                .context(pdf_toolkit_core::i18n::text("r004"))?;
             p.comments
                 .retain(|c| Some(c.id.as_str()) != v["id"].as_str());
         }
@@ -677,9 +845,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 s.project = p;
             }
             s.dirty = true;
-            s.recovery_error = storage::save(&state.recovery, &s.project, &s.sources)
-                .err()
-                .map(|e| e.to_string());
+            s.recovery_error = save_recovery(state, &s);
             return Ok(snapshot(&s));
         }
         "redo" => {
@@ -688,17 +854,13 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 s.project = p;
             }
             s.dirty = true;
-            s.recovery_error = storage::save(&state.recovery, &s.project, &s.sources)
-                .err()
-                .map(|e| e.to_string());
+            s.recovery_error = save_recovery(state, &s);
             return Ok(snapshot(&s));
         }
-        _ => anyhow::bail!("未対応の操作です: {op}"),
+        _ => anyhow::bail!(pdf_toolkit_core::ui_message!("r032", op)),
     }
     checkpoint(&mut s, before);
-    s.recovery_error = storage::save(&state.recovery, &s.project, &s.sources)
-        .err()
-        .map(|e| e.to_string());
+    s.recovery_error = save_recovery(state, &s);
     Ok(snapshot(&s))
 }
 #[tauri::command]
@@ -706,26 +868,90 @@ async fn dispatch(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<State>>,
     request: Value,
-) -> std::result::Result<Value, String> {
+) -> std::result::Result<Value, ApiError> {
     let state = state.inner().clone();
     if state.busy.swap(true, Ordering::SeqCst) {
-        return Err("別の処理が実行中です".into());
+        return Err(ApiError {
+            code: "busy".into(),
+            message: if request["locale"] == "en" {
+                "Another operation is in progress"
+            } else {
+                "別の処理が実行中です"
+            }
+            .into(),
+        });
     }
     state.cancel.store(false, Ordering::SeqCst);
     let inner = state.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || execute(&inner, &app, request)).await;
+    let english = request["locale"] == "en";
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        pdf_toolkit_core::i18n::with_locale(english, || execute(&inner, &app, request))
+    })
+    .await;
     state.busy.store(false, Ordering::SeqCst);
     result
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|_| ApiError {
+            code: "worker_failed".into(),
+            message: if english {
+                "The operation could not finish"
+            } else {
+                "処理を完了できませんでした"
+            }
+            .into(),
+        })?
+        .map_err(|e| ApiError {
+            code: e
+                .chain()
+                .find_map(|cause| {
+                    cause
+                        .downcast_ref::<pdf_toolkit_core::i18n::Message>()
+                        .map(|m| m.code)
+                })
+                .unwrap_or("operation_failed")
+                .into(),
+            message: format!("{e:#}"),
+        })
+}
+#[derive(serde::Serialize)]
+struct ApiError {
+    code: String,
+    message: String,
 }
 #[tauri::command]
 fn cancel(state: tauri::State<'_, Arc<State>>) {
     state.cancel.store(true, Ordering::Relaxed);
 }
+#[tauri::command]
+fn merge_inbox(state: tauri::State<'_, Arc<State>>) -> std::result::Result<Value, String> {
+    let mut inbox = state
+        .inbox
+        .lock()
+        .map_err(|_| pdf_toolkit_core::i18n::text("r034"))?;
+    let result = json!({"requests":inbox.queue.pending(),"errors":inbox.errors});
+    inbox.errors.clear();
+    Ok(result)
+}
 fn main() {
+    if tauri::webview_version().is_err() {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(window: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let text="Koharu PDF requires Microsoft Edge WebView2 Runtime.\nInstall the Evergreen Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ and try again.\n\nKoharu PDFにはMicrosoft Edge WebView2 Runtimeが必要です。\n上記Microsoft公式サイトからEvergreen Runtimeをインストールしてください。".encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        let title = "Koharu PDF"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        unsafe {
+            MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x10);
+        }
+        return;
+    }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Some(state) = app.try_state::<Arc<State>>() {
+                merge_queue::receive(&state, &args);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
@@ -736,21 +962,35 @@ fn main() {
             let resource = app.path().resource_dir()?;
             let dll = if resource.join("pdfium.dll").exists() {
                 resource.join("pdfium.dll")
-            } else {
+            } else if cfg!(debug_assertions) {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vendor/pdfium/bin/pdfium.dll")
+            } else {
+                return Err("Koharu PDF: pdfium.dll is missing. Reinstall the application. / アプリを再インストールしてください。".into());
             };
-            let data = app.path().app_local_data_dir()?;
+            let data = if windows_context::CHANNEL == "desktop" {
+                app.path().app_local_data_dir()?
+            } else {
+                windows_context::data_directory()
+            };
             std::fs::create_dir_all(&data)?;
-            app.manage(Arc::new(State {
+            let loaded_settings = settings::load(&data.join("settings.json"));
+            let settings_error = loaded_settings.as_ref().err().map(ToString::to_string);
+            let state = Arc::new(State {
+                inbox: Mutex::new(Default::default()),
                 session: Mutex::new(Session::default()),
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
                 dll,
                 recovery: data.join("recovery.pdftk"),
-            }));
+                settings: Mutex::new(loaded_settings.unwrap_or_default()),
+                settings_error,
+            });
+            app.manage(state.clone());
+            merge_queue::resume(&state);
+            merge_queue::receive(&state, &std::env::args().collect::<Vec<_>>());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![dispatch, cancel])
+        .invoke_handler(tauri::generate_handler![dispatch, cancel, merge_inbox])
         .run(tauri::generate_context!())
-        .expect("アプリを起動できませんでした");
+        .expect(pdf_toolkit_core::i18n::text("r035"));
 }

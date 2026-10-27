@@ -19,7 +19,7 @@ const run=async request=>{for(let n=0;n<200;n++){try{return await evaluate(`wind
 const assert=(c,m)=>{if(!c)throw Error(m);};
 const waitFor=async expression=>{for(let n=0;n<400;n++){if(await evaluate(expression))return;await new Promise(r=>setTimeout(r,100));}throw Error('Timeout '+expression);};
 try {
-  await waitFor('document.title.includes("PDF Toolkit") && !!window.__TAURI_INTERNALS__ && !!document.querySelector("#busy")');
+  await waitFor('document.title.includes("Koharu PDF") && !!window.__TAURI_INTERNALS__ && !!document.querySelector("#busy")');
   // Verify app identity before any project mutation; never target the user's normal session.
   const appIdentifier=await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')");
   assert(appIdentifier==='lab.dailyai.pdf-toolkit.verification','Refuse to alter non-test app');

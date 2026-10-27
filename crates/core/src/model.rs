@@ -53,8 +53,11 @@ pub fn transfer(
         .groups
         .iter()
         .position(|g| g.id == target)
-        .ok_or_else(|| anyhow::anyhow!("移動先がありません"))?;
-    anyhow::ensure!(at <= project.groups[dest].pages.len(), "挿入位置が無効です");
+        .ok_or_else(|| anyhow::anyhow!(crate::ui_message!("r030")))?;
+    anyhow::ensure!(
+        at <= project.groups[dest].pages.len(),
+        crate::ui_message!("r109")
+    );
     let mut selected: Vec<Page> = project
         .groups
         .iter()
@@ -62,7 +65,7 @@ pub fn transfer(
         .filter(|p| ids.contains(&p.id))
         .cloned()
         .collect();
-    anyhow::ensure!(!selected.is_empty(), "ページを選択してください");
+    anyhow::ensure!(!selected.is_empty(), crate::ui_message!("r110"));
     let before = if copy {
         0
     } else {
@@ -73,7 +76,12 @@ pub fn transfer(
     };
     if copy {
         for p in &mut selected {
+            let old_id = p.id.clone();
             p.id = id();
+            project.groups[dest]
+                .pdf_settings
+                .decorations
+                .copy_page_id(&old_id, &p.id);
             for c in &mut p.comments {
                 c.id = id();
             }
@@ -89,7 +97,7 @@ pub fn transfer(
     Ok(())
 }
 pub fn rotate(project: &mut Project, ids: &[String], delta: i32) -> anyhow::Result<()> {
-    anyhow::ensure!(delta == 90 || delta == -90, "回転は90度単位です");
+    anyhow::ensure!(delta == 90 || delta == -90, crate::ui_message!("r111"));
     for p in project
         .groups
         .iter_mut()
@@ -108,7 +116,7 @@ pub fn validate_name(name: &str) -> anyhow::Result<()> {
             && !name
                 .chars()
                 .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)),
-        "ファイル名に使用できない文字があります"
+        crate::ui_message!("r112")
     );
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     anyhow::ensure!(
@@ -117,7 +125,7 @@ pub fn validate_name(name: &str) -> anyhow::Result<()> {
             "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
         ]
         .contains(&stem.as_str()),
-        "Windowsの予約名は使えません"
+        crate::ui_message!("r113")
     );
     Ok(())
 }

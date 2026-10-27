@@ -26,7 +26,7 @@ pub fn save_checked(
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("manifest.json", options)?;
     zip.write_all(&serde_json::to_vec(&Manifest {
-        version: 2,
+        version: 3,
         project: project.clone(),
     })?)?;
     let used: HashSet<_> = project
@@ -39,12 +39,12 @@ pub fn save_checked(
             source
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-'),
-            "入力IDが不正です"
+            crate::ui_message!("r147")
         );
         zip.start_file(format!("sources/{source}.pdf"), options)?;
         for chunk in sources
             .get(source)
-            .context("元PDFがありません")?
+            .context(crate::i18n::text("r148"))?
             .chunks(1024 * 1024)
         {
             check()?;
@@ -62,10 +62,10 @@ pub fn load(path: &Path) -> Result<(Project, HashMap<String, Vec<u8>>)> {
         .take(16 * 1024 * 1024)
         .read_to_string(&mut manifest)?;
     let m: Manifest = serde_json::from_str(&manifest)?;
-    anyhow::ensure!(
-        matches!(m.version, 1 | 2),
-        "この作業ファイルのバージョンには対応していません"
-    );
+    anyhow::ensure!(matches!(m.version, 1..=3), crate::ui_message!("r149"));
+    for group in &m.project.groups {
+        group.pdf_settings.decorations.validate()?;
+    }
     let mut sources = HashMap::new();
     let mut total = 0u64;
     for p in m.project.groups.iter().flat_map(|g| &g.pages) {
@@ -73,7 +73,7 @@ pub fn load(path: &Path) -> Result<(Project, HashMap<String, Vec<u8>>)> {
             p.source
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-'),
-            "不正な入力ID"
+            crate::ui_message!("r150")
         );
         anyhow::ensure!(
             p.width.is_finite()
@@ -81,15 +81,12 @@ pub fn load(path: &Path) -> Result<(Project, HashMap<String, Vec<u8>>)> {
                 && p.width > 0.
                 && p.height > 0.
                 && [0, 90, 180, 270].contains(&p.rotation),
-            "不正なページ情報"
+            crate::ui_message!("r151")
         );
         if !sources.contains_key(&p.source) {
             let mut file = zip.by_name(&format!("sources/{}.pdf", p.source))?;
             total += file.size();
-            anyhow::ensure!(
-                total <= 1024 * 1024 * 1024,
-                "作業ファイルの展開容量は1GBまでです"
-            );
+            anyhow::ensure!(total <= 1024 * 1024 * 1024, crate::ui_message!("r152"));
             let mut b = vec![];
             file.read_to_end(&mut b)?;
             sources.insert(p.source.clone(), b);
@@ -107,20 +104,17 @@ pub fn write_file(path: &Path, bytes: &[u8], overwrite: bool, inputs: &[String])
     } else {
         parent
             .canonicalize()?
-            .join(path.file_name().context("保存先が不正です")?)
+            .join(path.file_name().context(crate::i18n::text("r153"))?)
     };
     for input in inputs {
         if let Ok(p) = Path::new(input).canonicalize() {
             anyhow::ensure!(
                 p.to_string_lossy().to_lowercase() != resolved.to_string_lossy().to_lowercase(),
-                "元の入力ファイルは上書きできません。別名で保存してください"
+                crate::ui_message!("r154")
             );
         }
     }
-    anyhow::ensure!(
-        overwrite || !path.exists(),
-        "同名ファイルがあります。上書きを確認してください"
-    );
+    anyhow::ensure!(overwrite || !path.exists(), crate::ui_message!("r155"));
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;

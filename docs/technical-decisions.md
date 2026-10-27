@@ -68,3 +68,12 @@ Rust/Cargo 1.92.0、Node.js 22.20.0、npm 11.10.1。Word・ExcelのCOM登録あ�
 - https://v2.tauri.app/plugin/single-instance/
 - https://github.com/google/fonts/tree/main/ofl/notosansjp
 - https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F7881
+
+
+## v0.2.0追加機能
+
+- 装飾は出力時に透過画像を持つ独立Formで追加。既存本文・ベクターを保持し、回転、MediaBoxとCropBoxの交差、UserUnitを考慮。Notoのライセンスを継承。装飾テキスト自体の検索性は提供しない。
+- v3作業形式はv1/v2の既定値移行を継続。番号・透かしのID範囲はコピー先IDへ写像し、分割/抽出は設定をコピー、結合は結合先を採用して差をUI表示。
+- Shellは独立Rust cdylib。PDF処理ライブラリをExplorerにロードしない。4MB以下のJSON選択依頼とUUIDだけの引数を使い、確認後にアプリへ取り込む。新規入力は全て検証できるまで既存作業へ加えない。
+- DLLは内容ハッシュ名にして更新時の衝突を避ける。現在ユーザーの所有マーカー付き登録だけを解除。再インストールと競合する遅延DLL削除は予約しない。Explorerが保持している旧DLLは残る場合がある。
+- 公式根拠：[IExplorerCommand::Invoke](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iexplorercommand-invoke)、[Tauri NSIS hooks](https://v2.tauri.app/distribute/windows-installer/)。

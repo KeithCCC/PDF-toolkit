@@ -1,4 +1,10 @@
+import { t } from "./i18n/index.ts";
+import { getLocale } from './i18n/index.ts';
+import { clearRecovery } from './recovery';
+import { initializeSettings, applyPreferences, preferences, settingsInfo, settingsMarkup, s, type Preferences, type SettingsInfo } from './settings';
 import "./style.css";
+import { startMergeInbox } from './merge';
+import { decorationFields, readDecorationFields, defaultDecorations } from "./decorations";
 import { outputFields, bindOutputFields, readOutputFields, outputSummary, type PdfSettings, type ExportResult } from "./output";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -50,7 +56,10 @@ let office = { word: false, excel: false };
 const cache = new Map<string, string>();
 let queue: Promise<unknown> = Promise.resolve();
 const call = <T = any>(request: object): Promise<T> => {
-  const work = queue.then(() => invoke<T>("dispatch", { request }));
+  const work = queue.then(() => invoke<T>("dispatch", { request: {...request, locale:getLocale()} })).catch((error:unknown)=>{
+    if(error && typeof error==='object' && 'message' in error)throw new Error(String(error.message));
+    throw error;
+  });
   queue = work.catch(() => {});
   return work;
 };
@@ -88,9 +97,13 @@ function toast(message: string, error = false) {
 }
 function shell() {
   document.querySelector("#app")!.innerHTML =
-    `<div class="app-shell" data-theme="${localStorage.getItem("theme") ?? "light"}"><header><div class="menubar"><div class="brand">${icon("file")}<strong>PDF Toolkit</strong><span>Basic</span></div><div class="menus">${btn("open-project", "作業を開く")}${btn("save-project", "作業を保存", "save")}${btn("help", "使い方")}</div><select id="theme" aria-label="テーマ"><option value="light">ライト</option><option value="dark">ダーク</option><option value="system">システム</option></select></div><div class="primary-toolbar">${btn("import", "PDFを追加", "plus")}<div class="separator"></div>${btn("office", "Word / Excelから変換", "file")}<div class="spacer"></div>${btn("export", "書き出す", "export")}</div><div class="edit-toolbar" id="edit-toolbar"></div></header><div id="notice" role="status">PDFを追加して、ページを自由に整理できます。</div><div class="workspace"><aside id="sidebar"></aside><main id="main"></main></div><footer><span id="status"></span><span>Ctrl：複数選択・コピー　 Shift：範囲選択</span><label>表示サイズ <input id="size" type="range" min="100" max="250" value="160"></label></footer></div><dialog id="dialog"></dialog><div id="busy" hidden><div><div class="spinner"></div><strong id="busy-message">処理中…</strong><progress id="progress" max="100"></progress>${btn("cancel", "キャンセル")}</div></div>`;
-  $("#theme").addEventListener("change", (e) => {
+    t("ui000", { p0: localStorage.getItem("theme") ?? "light", p1: btn("open-project", t("ui001")), p2: btn("save-project", t("ui002"), "save"), p3: btn("help", t("ui003")), p4: btn("import", t("ui004"), "plus"), p5: btn("office", t("ui005"), "file"), p6: btn("merge-inbox", t("ui006"), "file", true), p7: btn("export", t("ui007"), "export"), p8: btn("cancel", t("ui008")) });
+  document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
+  $("#theme").addEventListener("change", async (e) => {
     let t = (e.target as HTMLSelectElement).value;
+    const next = {...preferences,theme:t as Preferences['theme']};
+    try { if(isTauri())await call({op:'save_settings',settings:next}); applyPreferences(next); }
+    catch(error) { (e.target as HTMLSelectElement).value=preferences.theme;toast(String(error),true);return; }
     $(".app-shell").setAttribute("data-theme", t);
     localStorage.setItem("theme", t);
   });
@@ -131,9 +144,9 @@ function selection() {
     el.setAttribute("aria-selected", String(selected.has(el.dataset.id!)));
   });
   $("#edit-toolbar").innerHTML =
-    `${btn("undo", "元に戻す", "undo", !state.canUndo)}${btn("redo", "やり直す", "redo", !state.canRedo)}<div class="separator"></div>${btn("rotate-left", "左へ回転", "left", !selected.size)}${btn("rotate-right", "右へ回転", "right", !selected.size)}${btn("transfer", "移動 / コピー", "copy", !selected.size)}${btn("extract", "抽出・分割", "split", !selected.size)}${btn("delete", "削除", "trash", !selected.size)}<div class="spacer"></div>${btn("range", "範囲選択")}`;
+    `${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<div class="separator"></div>${btn("rotate-left", t("ui011"), "left", !selected.size)}${btn("rotate-right", t("ui012"), "right", !selected.size)}${btn("transfer", t("ui013"), "copy", !selected.size)}${btn("extract", t("ui014"), "split", !selected.size)}${btn("delete", t("ui015"), "trash", !selected.size)}<div class="spacer"></div>${btn("range", t("ui016"))}`;
   $("#status").textContent =
-    `${state.project.groups.length} グループ · ${allPages().length} ページ · ${selected.size} 選択${state.dirty ? " · 作業に変更あり" : ""}`;
+    t("ui017", { p0: state.project.groups.length, p1: allPages().length, p2: selected.size, p3: state.dirty ? t("ui018") : "" });
 }
 function paper(p: Page, width: number) {
   const rot = p.rotation % 180 !== 0;
@@ -142,7 +155,7 @@ function paper(p: Page, width: number) {
     h = p.height * scale;
   const ow = rot ? h : w,
     oh = rot ? w : h;
-  return `<div class="paper-wrap" style="width:${ow}px;height:${oh}px"><div class="paper" style="width:${w}px;height:${h}px;left:${(ow - w) / 2}px;top:${(oh - h) / 2}px;transform:rotate(${p.rotation}deg)"><img class="page-image" data-page="${p.id}" alt="ページ ${p.index + 1}" draggable="false">${p.comments.map((c) => `<img class="annotation" data-comment="${esc(c.id)}" data-cpage="${p.id}" style="left:${c.x * scale}px;top:${c.y * scale}px;width:${c.width * scale}px;height:${c.height * scale}px" alt="${esc(c.text)}" draggable="false">`).join("")}</div></div>`;
+  return t("ui019", { p0: ow, p1: oh, p2: w, p3: h, p4: (ow - w) / 2, p5: (oh - h) / 2, p6: p.rotation, p7: p.id, p8: p.index + 1, p9: p.comments.map((c) => `<img class="annotation" data-comment="${esc(c.id)}" data-cpage="${p.id}" style="left:${c.x * scale}px;top:${c.y * scale}px;width:${c.width * scale}px;height:${c.height * scale}px" alt="${esc(c.text)}" draggable="false">`).join("") });
 }
 let observer: IntersectionObserver | undefined;
 let dragFinishedAt = 0;
@@ -236,14 +249,14 @@ function render() {
   if (!state.project.groups.some((g) => g.id === activeGroup))
     activeGroup = state.project.groups[0]?.id ?? "";
   $("#sidebar").innerHTML =
-    `<div class="side-title">出力グループ <span>${state.project.groups.length}</span></div>${state.project.groups.map((g, i) => `<button class="group-nav ${g.id === activeGroup ? "active" : ""}" data-action="group" data-id="${g.id}">${icon("file")}<span>${esc(g.name)}<small>${g.pages.length} ページ · PDF ${i + 1}</small></span></button>`).join("")}<div class="side-hint">1グループが1つのPDFになります。<br>ページをドラッグして整理できます。</div>`;
+    t("ui020", { p0: state.project.groups.length, p1: state.project.groups.map((g, i) => t("ui021", { p0: g.id === activeGroup ? "active" : "", p1: g.id, p2: icon("file"), p3: esc(g.name), p4: g.pages.length, p5: i + 1 })).join("") });
   $("#main").innerHTML =
     !allPages().length && !state.project.groups.length
-      ? `<div class="empty"><div class="empty-icon">${icon("file")}</div><h1>PDFを、思いどおりの順番に。</h1><p>ファイルをここにドロップするか、<br>PDFを追加してページの整理を始めましょう。</p>${btn("import", "PDFを追加", "plus")}<button class="text-button" data-action="sample">サンプルで試す</button><div class="local-note">ファイルはこのPCで処理されます</div></div>`
+      ? t("ui022", { p0: icon("file"), p1: btn("import", t("ui004"), "plus") })
       : state.project.groups
           .map(
             (g, gi) =>
-              `<section class="group" id="group-${g.id}" data-group="${g.id}"><div class="group-header" draggable="true" data-drag-group="${g.id}"><span class="group-number">${String(gi + 1).padStart(2, "0")}</span><input class="group-name" data-group-name="${g.id}" value="${esc(g.name)}" aria-label="出力ファイル名"><span class="extension">.pdf</span><span class="badge">${g.pages.length} ページ</span><div class="spacer"></div><button data-action="group-export" data-id="${g.id}" title="このグループを書き出す">${icon("export")}</button><button data-action="remove-group" data-id="${g.id}" title="グループを削除">${icon("trash")}</button></div><div class="pages" data-target="${g.id}">${g.pages.map((p, i) => `<div class="page-unit"><button class="split-point" data-action="split" data-group="${g.id}" data-at="${i}" title="ここで分割" ${i === 0 ? "disabled" : ""}>┊</button><article class="page-card" role="option" tabindex="0" aria-label="${esc(g.name)} ページ ${i + 1}" data-id="${p.id}" data-group="${g.id}" data-index="${i}" draggable="true">${paper(p, size)}<div class="page-caption"><strong>${i + 1}</strong><span>${esc(state.names[p.source] ?? "元PDF")}<small>元ページ ${p.index + 1}${p.comments.length ? " · コメント " + p.comments.length : ""}</small></span></div></article></div>`).join("")}<div class="end-drop" data-target="${g.id}">${g.pages.length ? "ここへ移動" : "ページをここへドロップ"}</div></div></section>`,
+              t("ui023", { p0: g.id, p1: g.id, p2: g.id, p3: String(gi + 1).padStart(2, "0"), p4: g.id, p5: esc(g.name), p6: g.pages.length, p7: g.id, p8: icon("export"), p9: g.id, p10: icon("trash"), p11: g.id, p12: g.pages.map((p, i) => t("ui024", { p0: g.id, p1: i, p2: i === 0 ? "disabled" : "", p3: esc(g.name), p4: i + 1, p5: p.id, p6: g.id, p7: i, p8: paper(p, size), p9: i + 1, p10: esc(state.names[p.source] ?? t("ui025")), p11: p.index + 1, p12: p.comments.length ? t("ui026") + p.comments.length : "" })).join(""), p13: g.id, p14: g.pages.length ? t("ui027") : t("ui028") }),
           )
           .join("");
   selection();
@@ -281,6 +294,19 @@ function render() {
     el.addEventListener("dblclick", () => void preview(el.dataset.id!));
     el.addEventListener("keydown", (e) => {
       if (e.key === "Enter") void preview(el.dataset.id!);
+      if(e.key===' ') {e.preventDefault();el.dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true,shiftKey:e.shiftKey}));}
+      const cards=[...document.querySelectorAll<HTMLElement>('.page-card')];
+      const index=cards.indexOf(el);
+      const direction=e.key==='ArrowRight'||e.key==='ArrowDown'?1:e.key==='ArrowLeft'||e.key==='ArrowUp'?-1:0;
+      const next=e.key==='Home'?0:e.key==='End'?cards.length-1:Math.max(0,Math.min(cards.length-1,index+direction));
+      if(direction || e.key==='Home' || e.key==='End') {
+        e.preventDefault();cards[next]?.focus();
+        if(e.shiftKey) {
+          if(!anchor)anchor=el.dataset.id!;
+          const ids=cards.map(card=>card.dataset.id!),a=ids.indexOf(anchor);
+          selected=new Set(ids.slice(Math.min(a,next),Math.max(a,next)+1));selection();
+        }
+      }
     });
     el.addEventListener("dragstart", (e) => {
       if (!selected.has(el.dataset.id!)) {
@@ -399,6 +425,11 @@ async function loadPaper(root: HTMLElement, generation?: number) {
   }
 }
 async function work<T>(message: string, fn: () => Promise<T>): Promise<T> {
+  if(busy) throw Error(t("ui029"));
+  const busyElement = $('#busy');
+  const originalParent = busyElement.parentElement!;
+  const activeDialog = $<HTMLDialogElement>('#dialog');
+  if(activeDialog.open) activeDialog.append(busyElement);
   busy = true;
   $("#busy").hidden = false;
   $("#busy-message").textContent = message;
@@ -407,17 +438,28 @@ async function work<T>(message: string, fn: () => Promise<T>): Promise<T> {
   } finally {
     busy = false;
     $("#busy").hidden = true;
+    originalParent.append(busyElement);
   }
 }
 async function change(req: object) {
   try {
-    state = await work("作業を更新しています…", () => call<Snapshot>(req));
+    const operation = req as {op?:string;source?:string;target?:string};
+    if(operation.op==='merge') {
+      const source=state.project.groups.find(g=>g.id===operation.source);
+      const target=state.project.groups.find(g=>g.id===operation.target);
+      if(source && target && JSON.stringify(source.pdf_settings)!==JSON.stringify(target.pdf_settings)) {
+        const d=target.pdf_settings.decorations ?? defaultDecorations();
+        const message=t("ui030", { p0: target.name, p1: d.numbering.enabled ? t("ui031", { p0: d.numbering.start }) : t("ui032"), p2: d.watermark.enabled ? d.watermark.text : t("ui032"), p3: target.pdf_settings.mode, p4: target.pdf_settings.protect ? t("ui033") : t("ui032") });
+        if(!await confirm(message,{title:t("ui034"),kind:'warning'})) return false;
+      }
+    }
+    state = await work(t("ui035"), () => call<Snapshot>(req));
     render();
     toast(
       state.recoveryError
-        ? "復旧用保存に失敗しました。作業を手動で保存してください：" +
+        ? t("ui036") +
             state.recoveryError
-        : "変更を反映し、復旧用データを自動保存しました。",
+        : preferences.autosave ? t("ui037") : s('disabled'),
       !!state.recoveryError,
     );
     return true;
@@ -432,6 +474,7 @@ function closeDialog() {
   d.innerHTML = "";
 }
 function dialog(title: string, body: string, wide = false) {
+  const previousFocus = document.activeElement as HTMLElement|null;
   closeDialog();
   const d = $<HTMLDialogElement>("#dialog");
   const theme = getComputedStyle($(".app-shell"));
@@ -447,8 +490,10 @@ function dialog(title: string, body: string, wide = false) {
     d.style.setProperty("--" + key, theme.getPropertyValue("--" + key));
   d.style.colorScheme = theme.colorScheme;
   d.className = wide ? "wide" : "";
-  d.innerHTML = `<div class="dialog-title"><h2>${esc(title)}</h2><button data-action="close-dialog" aria-label="閉じる">×</button></div>${body}`;
+  d.innerHTML = t("ui038", { p0: esc(title), p1: body });
   d.showModal();
+  d.oncancel=(event)=>{if(busy)event.preventDefault();};
+  d.addEventListener('close',()=>{if(previousFocus?.isConnected)previousFocus.focus();},{once:true});
   return d;
 }
 function askText(
@@ -460,7 +505,7 @@ function askText(
   return new Promise((resolve) => {
     const d = dialog(
       title,
-      `<form id="text-form"><label>${esc(label)}<input id="text-value" type="${password ? "password" : "text"}" value="${esc(value)}" autofocus></label><div class="dialog-actions"><button type="button" id="text-cancel">キャンセル</button><button class="primary" type="submit">OK</button></div></form>`,
+      t("ui039", { p0: esc(label), p1: password ? "password" : "text", p2: esc(value) }),
     );
     let done = false;
     const finish = (v: string | null) => {
@@ -481,25 +526,25 @@ async function importPaths(paths: string[]) {
   for (const path of paths) {
     if (!path.toLowerCase().endsWith(".pdf")) {
       toast(
-        "PDFファイルを選択してください。Officeは変換ボタンを使用します。",
+        t("ui040"),
         true,
       );
       continue;
     }
     try {
-      state = await work("PDFを読み込んでいます…", () =>
+      state = await work(t("ui041"), () =>
         call({ op: "import", path }),
       );
     } catch (err) {
       const password = await askText(
-        "PDFを開けませんでした",
-        `${String(err)}\nパスワードが必要なPDFの場合は入力してください。`,
+        t("ui042"),
+        t("ui043", { p0: String(err) }),
         "",
         true,
       );
       if (password !== null) {
         try {
-          state = await work("PDFを読み込んでいます…", () =>
+          state = await work(t("ui041"), () =>
             call({ op: "import", path, password }),
           );
         } catch (e) {
@@ -515,19 +560,22 @@ async function exportDialog(groups: string[] = []) {
   await call({op:"discard_export"});
   const chosen = state.project.groups.filter(g=>!groups.length || groups.includes(g.id));
   const defaults: PdfSettings = {...(chosen[0]?.pdf_settings ?? {mode:"off",target_mb:"10",protect:false}), protect:chosen.some(g=>g.pdf_settings?.protect)};
+  const decorationDefaults = defaults.decorations ?? defaultDecorations();
+  const decorationSelection = [...selected];
   dialog(
-    "書き出し",
-    `<p>対象：${groups.length ? "選択したグループ" : "すべてのグループ"}。元ファイルは変更しません。</p><div class="export-groups">${state.project.groups
+    t("ui044"),
+    t("ui045", { p0: groups.length ? t("ui046") : t("ui047"), p1: state.project.groups
       .filter((g) => g.pages.length)
       .map(
         (g) =>
-          `<label class="check"><input type="checkbox" name="export-group" value="${g.id}" ${!groups.length || groups.includes(g.id) ? "checked" : ""}>${esc(g.name)} (${g.pages.length}ページ)</label>`,
+          t("ui048", { p0: g.id, p1: !groups.length || groups.includes(g.id) ? "checked" : "", p2: esc(g.name), p3: g.pages.length }),
       )
       .join(
         "",
-      )}</div><label>形式<select id="format"><option value="pdf">PDF</option><option value="docx">Word（ページ画像）</option><option value="xlsx">Excel（1ページ＝1シート）</option></select></label><label id="office-quality">画像の品質<select id="quality"><option value="standard">標準 · 150 dpi</option><option value="high">高画質 · 300 dpi</option></select></label>${outputFields(defaults)}<div class="dialog-actions"><button id="prepare-export" class="primary">変換結果を確認</button></div>`,
+      ), p2: decorationFields(decorationDefaults, decorationSelection), p3: outputFields(defaults) }),
   );
   bindOutputFields();
+  document.querySelectorAll('#decoration-fields input, #decoration-fields select').forEach(el=>el.addEventListener('change',()=>{$<HTMLInputElement>('#apply-decorations').checked=true;}));
   document.querySelectorAll<HTMLInputElement>('input[name="export-group"]').forEach(box=>box.addEventListener('change',()=>{
     if(box.checked && state.project.groups.find(g=>g.id===box.value)?.pdf_settings.protect) {
       const protect=$<HTMLInputElement>('#protect-pdf');
@@ -544,20 +592,26 @@ async function exportDialog(groups: string[] = []) {
       ),
     ].map((el) => el.value);
     if (!groups.length) {
-      toast("出力するグループを選択してください。", true);
+      toast(t("ui049"), true);
       return;
     }
     let password: string | undefined;
+    const applyDecorations = $<HTMLInputElement>('#apply-decorations').checked;
+    let decorations;
+    try { decorations = readDecorationFields(decorationDefaults, decorationSelection); }
+    catch(err) { toast(String(err),true); return; }
     if(format === 'pdf') {
       try {
         const input = readOutputFields();
-        if(!await change({op:'set_output_settings',groups,settings:input.settings})) return;
+        input.settings.decorations = decorations;
+        if(!await change({op:'set_output_settings',groups,settings:input.settings,preserveDecorations:!applyDecorations})) return;
         password = input.password;
       } catch(err) { toast(String(err),true); return; }
     }
+    if(format !== 'pdf' && applyDecorations && !await change({op:'set_decorations',groups,settings:decorations})) return;
     closeDialog();
     try {
-      const result = await work("出力を準備しています…", () =>
+      const result = await work(t("ui050"), () =>
         call<ExportResult>({
           op: "prepare_export",
           format,
@@ -569,8 +623,8 @@ async function exportDialog(groups: string[] = []) {
       password = undefined;
       const unmet = result.reports.some(r=>r.met_target===false);
       const confirmDialog = dialog(
-        "出力内容の確認",
-        `<p>${result.names.map(esc).join(" / ")}</p>${format==='pdf'?`<label>比較するPDF<select id="compare-group">${result.names.map((name,i)=>`<option value="${i}">${esc(name)}</option>`).join('')}</select></label><div id="output-summary"></div><div class="field-grid"><label>ページ<input id="compare-page" type="number" min="1" max="${result.pageCounts[0]}" value="1"></label><label>比較倍率<select id="compare-width"><option value="500">小</option><option value="900" selected>標準</option><option value="1400">拡大</option></select></label></div><div class="comparison"><figure><figcaption>圧縮前</figcaption><img id="compare-before" alt="圧縮前のページ"></figure><figure><figcaption>最終出力</figcaption><img id="compare-after" alt="最終出力の同じページ"></figure></div>`:`<div class="export-previews">${result.previews.map((src,i)=>`<figure><img src="${src}" alt="変換結果 ${i+1}"></figure>`).join('')}</div>`}${unmet?'<label class="check"><input id="acknowledge-unmet" type="checkbox">目標未達のPDFがあります。実サイズを了承して保存します。</label>':''}<div class="dialog-actions"><button id="retry-export">設定を変更</button><button id="finish-export" class="primary" ${unmet?'disabled':''}>保存先を選んで書き出す</button></div>`,
+        t("ui051"),
+        t("ui052", { p0: result.names.map(esc).join(" / "), p1: format==='pdf'?t("ui053", { p0: result.names.map((name,i)=>`<option value="${i}">${esc(name)}</option>`).join(''), p1: result.pageCounts[0] }):`<div class="export-previews">${result.previews.map((src,i)=>t("ui054", { p0: src, p1: i+1 })).join('')}</div>`, p2: unmet?t("ui055"):'', p3: unmet?'disabled':'' }),
         true,
       );
       confirmDialog.addEventListener('close',()=>{void call({op:'discard_export'});},{once:true});
@@ -602,7 +656,7 @@ async function exportDialog(groups: string[] = []) {
           const path = await open({
             directory: true,
             multiple: false,
-            title: "保存先フォルダー",
+            title: t("ui056"),
           });
           if (!path) return;
           const conflicts = await call<string[]>({
@@ -612,12 +666,12 @@ async function exportDialog(groups: string[] = []) {
           if (
             conflicts.length &&
             !(await confirm(
-              `同名ファイルを上書きしますか？\n${conflicts.join("\n")}`,
-              { title: "上書きの確認", kind: "warning" },
+              t("ui057", { p0: conflicts.join("\n") }),
+              { title: t("ui058"), kind: "warning" },
             ))
           )
             return;
-          await work("ファイルを書き出しています…", () =>
+          await work(t("ui059"), () =>
             call({
               op: "finish_export",
               path,
@@ -627,7 +681,7 @@ async function exportDialog(groups: string[] = []) {
             }),
           );
           closeDialog();
-          toast(`保存しました：${path}`);
+          toast(t("ui060", { p0: path }));
         } catch (err) {
           toast(String(err), true);
         }
@@ -644,13 +698,13 @@ async function preview(id: string) {
   if (!p) return;
   const width = Math.min(660, p.rotation % 180 ? p.height : p.width);
   dialog(
-    `ページ ${p.index + 1} · プレビューとコメント`,
-    `<div class="preview-layout"><div class="preview-paper">${paper(p, width)}</div><form id="comment-form"><h3>文字コメント</h3><select id="comment-select"><option value="">新しいコメント</option>${p.comments.map((c, i) => `<option value="${c.id}">${i + 1}. ${esc(c.text.slice(0, 24))}</option>`).join("")}</select><label>内容<textarea id="comment-text" rows="4" required></textarea></label><div class="field-grid">${[
-      ["x", "左", 30],
-      ["y", "上", 40],
-      ["width", "幅", Math.min(180, p.width - 30)],
-      ["height", "高さ", 70],
-      ["font_size", "文字サイズ", 14],
+    t("ui061", { p0: p.index + 1 }),
+    t("ui062", { p0: paper(p, width), p1: p.comments.map((c, i) => `<option value="${c.id}">${i + 1}. ${esc(c.text.slice(0, 24))}</option>`).join(""), p2: [
+      ["x", t("ui063"), 30],
+      ["y", t("ui064"), 40],
+      ["width", t("ui065"), Math.min(180, p.width - 30)],
+      ["height", t("ui066"), 70],
+      ["font_size", t("ui067"), 14],
     ]
       .map(
         ([k, label, value]) =>
@@ -658,7 +712,7 @@ async function preview(id: string) {
       )
       .join(
         "",
-      )}<label>文字色<input id="c-color" type="color" value="#202020"></label><label>背景色<input id="c-background" type="color" value="#fff6c4"></label></div><p class="hint">位置・サイズは回転前のページを基準に指定します。コメントをドラッグして移動することもできます。</p><div class="dialog-actions"><button id="delete-comment" type="button">削除</button><button type="submit" class="primary">反映</button></div></form></div>`,
+      ) }),
     true,
   );
   await loadPaper($(".preview-paper"));
@@ -758,7 +812,7 @@ async function officeImport() {
     ...(office.excel ? ["xlsx"] : []),
   ];
   if (!extensions.length) {
-    toast("デスクトップ版WordまたはExcelが必要です。", true);
+    toast(t("ui068"), true);
     return;
   }
   const path = await open({
@@ -768,13 +822,13 @@ async function officeImport() {
   if (!path) return;
   let sheets: string[] = [];
   if (path.toLowerCase().endsWith(".xlsx")) {
-    const list = await work("シート一覧を取得しています…", () =>
+    const list = await work(t("ui069"), () =>
       call<{ name: string; visible: boolean }[]>({ op: "sheets", path }),
     );
     const selectedSheets = await new Promise<string[] | null>((resolve) => {
       const d = dialog(
-        "出力するシート",
-        `<form id="sheets-form">${list.map((s, i) => `<label class="check"><input type="checkbox" name="sheet" value="${i}" ${s.visible ? "checked" : "disabled"}>${esc(s.name)}${s.visible ? "" : "（非表示）"}</label>`).join("")}<div class="dialog-actions"><button type="submit" class="primary">変換する</button></div></form>`,
+        t("ui070"),
+        t("ui071", { p0: list.map((s, i) => `<label class="check"><input type="checkbox" name="sheet" value="${i}" ${s.visible ? "checked" : "disabled"}>${esc(s.name)}${s.visible ? "" : t("ui072")}</label>`).join("") }),
       );
       let done = false;
       $("#sheets-form").onsubmit = (e) => {
@@ -798,7 +852,7 @@ async function officeImport() {
     if (!selectedSheets) return;
     sheets = selectedSheets;
   }
-  const result = await work("OfficeでPDFに変換しています…", () =>
+  const result = await work(t("ui073"), () =>
     call<{ preview: string; pages: number }>({
       op: "prepare_office",
       path,
@@ -806,8 +860,8 @@ async function officeImport() {
     }),
   );
   dialog(
-    "変換したPDFの確認",
-    `<p>${result.pages} ページ</p><div class="office-preview"><img id="office-preview-image" src="${result.preview}" alt="Office変換結果"></div><label>ページ<input id="office-page" type="number" min="1" max="${result.pages}" value="1"></label><div class="dialog-actions"><button id="accept-office" class="primary">作業に追加</button></div>`,
+    t("ui074"),
+    t("ui075", { p0: result.pages, p1: result.preview, p2: result.pages }),
     true,
   );
   $("#office-page").addEventListener("change", async (e) => {
@@ -822,10 +876,35 @@ async function officeImport() {
   };
 }
 async function action(name: string, el: HTMLElement) {
+  if(name==='settings') {
+    if(busy)return;
+    if(isTauri()) await initializeSettings(call,true);
+    const d=dialog(s('settings'),settingsMarkup());
+    $<HTMLSelectElement>('#settings-language').value=preferences.language;
+    $<HTMLSelectElement>('#settings-theme').value=preferences.theme;
+    $('#settings-form').addEventListener('submit',async event=>{
+      event.preventDefault();
+      const next:Preferences={language:$<HTMLSelectElement>('#settings-language').value as Preferences['language'],theme:$<HTMLSelectElement>('#settings-theme').value as Preferences['theme'],autosave:$<HTMLInputElement>('#settings-autosave').checked,shell_enabled:$<HTMLInputElement>('#settings-shell').checked};
+      try {
+        if(isTauri())await call({op:'save_settings',settings:next});
+        applyPreferences(next);closeDialog();refreshLanguage();
+      }catch(error){toast(String(error),true);}
+    });
+    $('#clear-recovery').onclick=async()=>{
+      if(!await confirm(s('clearConfirm'),{title:s('confirmDelete'),kind:'warning'}))return;
+      try {await clearRecovery(call,()=>initializeSettings(call,true));closeDialog();toast(s('cleared'));}catch(error){$<HTMLInputElement>('#settings-autosave').checked=preferences.autosave;toast(String(error),true);}
+    };
+    $('#show-licenses').onclick=async()=>{
+      try {$('#license-text').textContent=await call<string>({op:'licenses'});}catch(error){toast(String(error),true);}
+    };
+    const migrate=d.querySelector<HTMLButtonElement>('#migrate-recovery');
+    if(migrate)migrate.onclick=async()=>{try{await call({op:'migrate_recovery'});closeDialog();toast(s('migrated'));}catch(error){toast(String(error),true);}};
+    return;
+  }
   if (name === "cancel") {
     await invoke("cancel");
     $("#busy-message").textContent =
-      "キャンセルしています。Office処理中は終了までお待ちください…";
+      t("ui076");
     return;
   }
   if (busy) return;
@@ -876,8 +955,8 @@ async function action(name: string, el: HTMLElement) {
     case "remove-group":
       if (
         await confirm(
-          "このグループを作業から削除しますか？ 元に戻す操作で復旧できます。",
-          { title: "グループの削除" },
+          t("ui077"),
+          { title: t("ui078") },
         )
       )
         await change({ op: "remove_group", id: el.dataset.id });
@@ -887,8 +966,8 @@ async function action(name: string, el: HTMLElement) {
       break;
     case "extract":
       dialog(
-        "選択ページからグループを作成",
-        `<p>${selected.size} ページを新しいグループにします。</p><div class="dialog-actions"><button id="extract-copy">コピーして抽出</button><button id="extract-move" class="primary">移動して分割</button></div>`,
+        t("ui079"),
+        t("ui080", { p0: selected.size }),
       );
       for (const copy of [false, true])
         $(`#extract-${copy ? "copy" : "move"}`).onclick = async () => {
@@ -898,8 +977,8 @@ async function action(name: string, el: HTMLElement) {
       break;
     case "transfer":
       dialog(
-        "ページの移動・コピー",
-        `<label>移動先<select id="transfer-target">${state.project.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join("")}</select></label><div class="dialog-actions"><button id="transfer-copy">末尾にコピー</button><button id="transfer-move" class="primary">末尾に移動</button></div>`,
+        t("ui081"),
+        t("ui082", { p0: state.project.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join("") }),
       );
       for (const copy of [false, true])
         $(`#transfer-${copy ? "copy" : "move"}`).onclick = async () => {
@@ -919,16 +998,16 @@ async function action(name: string, el: HTMLElement) {
     case "range": {
       const g = state.project.groups.find((g) => g.id === activeGroup);
       if (!g) return;
-      const value = await askText("ページ範囲を選択", `${g.name}：例 1,3,5-7`);
+      const value = await askText(t("ui083"), t("ui084", { p0: g.name }));
       if (value) {
         const ids = new Set<string>();
         for (const segment of value.split(",")) {
           const match = segment.trim().match(/^(\d+)(?:-(\d+))?$/);
-          if (!match) throw Error("範囲の書式が不正です");
+          if (!match) throw Error(t("ui085"));
           const a = Number(match[1]),
             b = Number(match[2] ?? a);
           if (a < 1 || b < a || b > g.pages.length)
-            throw Error("ページ範囲が不正です");
+            throw Error(t("ui086"));
           for (let n = a; n <= b; n++) ids.add(g.pages[n - 1].id);
         }
         selected = ids;
@@ -938,29 +1017,29 @@ async function action(name: string, el: HTMLElement) {
     }
     case "save-project": {
       const path = await save({
-        defaultPath: "作業.pdftk",
-        filters: [{ name: "PDF Toolkit 作業", extensions: ["pdftk"] }],
+        defaultPath: t("ui087"),
+        filters: [{ name: t("ui088"), extensions: ["pdftk"] }],
       });
       if (path) {
-        state = await work("作業を保存しています…", () =>
+        state = await work(t("ui089"), () =>
           call({ op: "save_project", path }),
         );
         selection();
-        toast("作業を保存しました。");
+        toast(t("ui090"));
       }
       break;
     }
     case "open-project": {
       if (
         state.dirty &&
-        !(await confirm("現在の変更を閉じて、別の作業を開きますか？", {
-          title: "作業を開く",
+        !(await confirm(t("ui091"), {
+          title: t("ui001"),
         }))
       )
         return;
       const path = await open({
         multiple: false,
-        filters: [{ name: "PDF Toolkit 作業", extensions: ["pdftk"] }],
+        filters: [{ name: t("ui088"), extensions: ["pdftk"] }],
       });
       if (path) {
         cache.clear();
@@ -973,21 +1052,35 @@ async function action(name: string, el: HTMLElement) {
       break;
     case "help":
       dialog(
-        "PDF Toolkit の使い方",
-        `<div class="help"><p>1. PDFを追加すると、ファイルごとに出力グループができます。</p><p>2. ページをドラッグして並べ替えます。Ctrlでコピー、Shiftで範囲選択できます。</p><p>3. ページ間の区切りを押すと分割できます。グループ見出しを別グループへドラッグすると結合できます。</p><p>4. ページをダブルクリックすると、拡大表示して文字コメントを編集できます。</p><p>5. 「書き出す」でPDF・Word・Excelとして保存します。Word・Excelへの出力はページ画像です。</p><p>「作業を保存」は元PDFを含む編集用ファイルです。完成したPDFの書き出しとは別です。</p><p>Word：${office.word ? "利用可能" : "未検出"} ／ Excel：${office.excel ? "利用可能" : "未検出"}</p><p>パスワード付きPDFの作業コピーは復号された状態で作業ファイル・復旧データに含まれます。</p></div>`,
+        t("ui092"),
+        t("ui093", { p0: office.word ? t("ui094") : t("ui095"), p1: office.excel ? t("ui094") : t("ui095") }),
       );
       break;
   }
 }
+function refreshLanguage() {
+  const translated=document.createElement('template');translated.innerHTML=t('ui000',Object.fromEntries(Array.from({length:9},(_,i)=>['p'+i,''])));
+  document.querySelector('footer > span:nth-child(2)')!.textContent=translated.content.querySelector('footer > span:nth-child(2)')!.textContent;
+  document.querySelector('footer label')!.firstChild!.textContent=translated.content.querySelector('footer label')!.firstChild!.textContent;
+  const labels:Record<string,string>={'open-project':t('ui001'),'save-project':t('ui002'),help:t('ui003'),settings:s('settings'),import:t('ui004'),office:t('ui005'),export:t('ui007'),cancel:t('ui008')};
+  for(const [action,label] of Object.entries(labels))document.querySelectorAll<HTMLElement>(`[data-action="${action}"] span`).forEach(el=>{el.textContent=label;});
+  const theme=$<HTMLSelectElement>('#theme');theme.setAttribute('aria-label',s('theme'));
+  for(const option of theme.options)option.textContent=s(option.value as 'light'|'dark'|'system');
+  theme.value=preferences.theme;$('.app-shell').setAttribute('data-theme',preferences.theme);
+  render();toast(preferences.autosave?s('settingsSaved'):s('disabled'));
+}
+try { await initializeSettings(call,isTauri()); } catch(error) { console.error('Settings unavailable'); }
 shell();
 render();
+if(settingsInfo?.warning)toast(s('settingsError'),true);
 if (isTauri()) {
+  startMergeInbox({dialog,close:closeDialog,work,call,change,notice:toast,busy:()=>busy});
   await listen<{ message: string; percent: number }>("job-progress", (e) => {
     $("#busy-message").textContent = e.payload.message;
     $<HTMLProgressElement>("#progress").value = e.payload.percent;
   });
   await listen<string>("recovery-warning", (e) =>
-    toast(`復旧用保存に失敗しました：${e.payload}`, true),
+    toast(t("ui096", { p0: e.payload }), true),
   );
   await getCurrentWindow().onDragDropEvent((e) => {
     if (e.payload.type === "drop" && !busy) void importPaths(e.payload.paths);
@@ -995,7 +1088,7 @@ if (isTauri()) {
   await getCurrentWindow().onCloseRequested(async (e) => {
     if (busy) {
       e.preventDefault();
-      toast("処理が終わるかキャンセルしてから閉じてください。", true);
+      toast(t("ui097"), true);
       return;
     }
     if (state.dirty) {
@@ -1003,9 +1096,9 @@ if (isTauri()) {
       if (
         await confirm(
           state.recoveryError
-            ? "復旧用保存に失敗しています。終了すると変更を失う可能性があります。終了しますか？"
-            : "変更は復旧用に保存されています。終了しますか？",
-          { title: "終了" },
+            ? t("ui098")
+            : preferences.autosave ? t("ui099") : s('exitUnsaved'),
+          { title: t("ui100") },
         )
       ) {
         await getCurrentWindow().destroy();
@@ -1018,11 +1111,11 @@ if (isTauri()) {
       '[data-action="office"]',
     )!;
     button.disabled = !office.word && !office.excel;
-    button.title = `Word ${office.word ? "利用可能" : "未検出"} / Excel ${office.excel ? "利用可能" : "未検出"}`;
+    button.title = `Word ${office.word ? t("ui094") : t("ui095")} / Excel ${office.excel ? t("ui094") : t("ui095")}`;
     if (await call<boolean>({ op: "recovery_exists" })) {
       dialog(
-        "作業の復元",
-        '<p>前回の作業の復旧データがあります。</p><div class="dialog-actions"><button id="discard-recovery">破棄する</button><button id="recover-project" class="primary">復元する</button></div>',
+        t("ui101"),
+        t("ui102"),
       );
       $("#recover-project").onclick = async () => {
         if (await change({ op: "recover" })) closeDialog();
@@ -1037,6 +1130,6 @@ if (isTauri()) {
   }
 } else {
   toast(
-    "画面プレビューです。ファイル操作はデスクトップアプリから利用できます。",
+    t("ui103"),
   );
 }

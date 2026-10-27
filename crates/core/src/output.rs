@@ -13,16 +13,16 @@ impl TargetSize {
     /// Decimal MB, parsed without floating point or rounding at the size boundary.
     pub fn from_mb(value: &str) -> Result<Self> {
         let parts: Vec<_> = value.trim().split('.').collect();
-        anyhow::ensure!((1..=2).contains(&parts.len()), "目標サイズの書式が不正です");
+        anyhow::ensure!((1..=2).contains(&parts.len()), crate::ui_message!("r114"));
         anyhow::ensure!(
             parts
                 .iter()
                 .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
-            "目標サイズには正の数値を入力してください"
+            crate::ui_message!("r115")
         );
-        let integer: u64 = parts[0].parse().context("目標サイズが大きすぎます")?;
+        let integer: u64 = parts[0].parse().context(crate::i18n::text("r116"))?;
         let fraction = if parts.len() == 2 {
-            anyhow::ensure!(parts[1].len() <= 6, "目標サイズは小数点以下6桁までです");
+            anyhow::ensure!(parts[1].len() <= 6, crate::ui_message!("r117"));
             parts[1].parse::<u64>()? * 10u64.pow(6 - parts[1].len() as u32)
         } else {
             0
@@ -30,8 +30,8 @@ impl TargetSize {
         let bytes = integer
             .checked_mul(1_000_000)
             .and_then(|n| n.checked_add(fraction))
-            .context("目標サイズが大きすぎます")?;
-        anyhow::ensure!(bytes > 0, "目標サイズは0より大きい値にしてください");
+            .context(crate::i18n::text("r116"))?;
+        anyhow::ensure!(bytes > 0, crate::ui_message!("r118"));
         Ok(Self(bytes))
     }
 
@@ -57,7 +57,7 @@ pub fn choose_candidate(
     mut candidates: Vec<Candidate>,
     target: Option<TargetSize>,
 ) -> Result<Selection> {
-    anyhow::ensure!(!candidates.is_empty(), "有効な出力候補がありません");
+    anyhow::ensure!(!candidates.is_empty(), crate::ui_message!("r119"));
     let meets =
         |candidate: &Candidate| target.is_none_or(|t| candidate.bytes.len() as u64 <= t.bytes());
     let best = candidates
@@ -94,18 +94,14 @@ pub fn choose_candidate(
 pub fn encrypt_pdf(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
     anyhow::ensure!(
         !password.is_empty() && password.len() <= 127 && !password.chars().any(char::is_control),
-        "パスワードは制御文字を除く1～127 UTF-8 bytesで入力してください"
+        crate::ui_message!("r120")
     );
-    let mut document = Document::load_mem(bytes).context("暗号化するPDFを読み込めません")?;
-    anyhow::ensure!(
-        !document.is_encrypted(),
-        "先に入力PDFのパスワードを解除してください"
-    );
+    let mut document = Document::load_mem(bytes).context(crate::i18n::text("r121"))?;
+    anyhow::ensure!(!document.is_encrypted(), crate::ui_message!("r122"));
     let mut file_key = [0u8; 32];
     let mut owner_random = [0u8; 32];
-    getrandom::fill(&mut file_key).map_err(|_| anyhow::anyhow!("暗号鍵の乱数を生成できません"))?;
-    getrandom::fill(&mut owner_random)
-        .map_err(|_| anyhow::anyhow!("所有者鍵の乱数を生成できません"))?;
+    getrandom::fill(&mut file_key).map_err(|_| anyhow::anyhow!(crate::ui_message!("r123")))?;
+    getrandom::fill(&mut owner_random).map_err(|_| anyhow::anyhow!(crate::ui_message!("r124")))?;
     let owner: String = owner_random.iter().map(|b| format!("{b:02x}")).collect();
     let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
     let state = EncryptionState::try_from(EncryptionVersion::V5 {
@@ -118,13 +114,15 @@ pub fn encrypt_pdf(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
         user_password: password,
         permissions: Permissions::all(),
     })
-    .map_err(|_| anyhow::anyhow!("PDFの暗号化設定を作成できません"))?;
+    .map_err(|_| anyhow::anyhow!(crate::ui_message!("r125")))?;
     document.version = "2.0".into();
-    document.encrypt(&state).context("PDFを暗号化できません")?;
+    document
+        .encrypt(&state)
+        .context(crate::i18n::text("r126"))?;
     // R6 normalizes Unicode passwords. Nonempty input can normalize to empty.
     anyhow::ensure!(
         document.authenticate_password("").is_err(),
-        "空として扱われるパスワードは使用できません"
+        crate::ui_message!("r127")
     );
     let mut output = Vec::new();
     document.save_to(&mut output)?;

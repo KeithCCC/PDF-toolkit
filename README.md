@@ -1,4 +1,4 @@
-# PDF Toolkit
+# Koharu PDF
 
 Rust＋Tauriで動くWindows向けPDF整理アプリ。GUIはKoharuの配色、文字、余白、角丸を参照しています。文書処理はローカルで完結し、APIキーやサーバーは不要です。
 
@@ -28,9 +28,9 @@ BasicのPDF編集・PDF→DOCX/XLSX出力はOffice不要。DOCX→PDFにはWord�
 
 追加開発の検証ビルドでは、「書き出す」→PDFから圧縮モード、目標MB、開くパスワードを設定できます。前後比較でPDF・ページ・倍率を切り替え、表示した最終サイズを確認して保存します。目標未達の場合は了承のチェックが必要です。
 
-パスワードは出力するPDFだけを保護します。`.pdftk` と復旧データは暗号化されず、秘密値も保存しません。保護設定のある作業を再開した場合はパスワードを再入力します。新しい作業形式はv2で、旧Basic版では開けません。旧v1作業の読み込みには対応しています。
+パスワードは出力するPDFだけを保護します。`.pdftk` と復旧データは暗号化されず、秘密値も保存しません。保護設定のある作業を再開した場合はパスワードを再入力します。作業形式はv3で、旧版では開けません。v1/v2作業の読み込みには対応しています。
 
-現在のローカル検証実行ファイルは `target/debug/pdf-toolkit.exe`。通常版とは別IDの検証ビルドで、既存の復旧データと分離しています。配布インストーラーはまだ更新していません。ページ番号・透かし・Explorer結合は後続開発です。
+通常版の実行ファイルは `target/release/pdf-toolkit.exe`、最新版は `Koharu PDF_0.2.1_x64-setup.exe` です。表示名をKoharu PDFへ変更し、Koharuのアイコン下部へPDFを重ねています。互換性のため、実行ファイル名・アプリID・作業データ保存先は継承します。
 
 ### ビルドと検証
 
@@ -67,8 +67,27 @@ cargo run -p pdf-toolkit-core --example verify_office
 - `src-tauri/`：Rustコマンド、Undo/Redo、進捗・キャンセル、自動保存、配布設定。
 - `src/`：TypeScriptによるUI。
 - [要件](01_Requirements.md)、[開発プロンプト](02_Development_Prompt.md)。
-- [追加開発プロンプト：圧縮・ページ番号・透かし・パスワード・Explorer結合](03_Additional_Development_Prompt.md)（開発中：圧縮・暗号化・比較プレビューを検証ビルドへ統合済み。追加進捗25％。進捗は [追加開発進捗](docs/additional-progress.md)）。
+- [追加開発プロンプト：圧縮・ページ番号・透かし・パスワード・Explorer結合](03_Additional_Development_Prompt.md)（v0.2.0へ実装。検証範囲は [追加開発進捗](docs/additional-progress.md)）。
+- [MSIX / Microsoft Store公開準備 Master Prompt](04_MSIX_Store_Master_Prompt.md)（日英UI、選定アイコン、MSIX配布・更新・移行、受入検証、掲載資料。実行指示書）。
 - [実装計画](docs/implementation-plan.md)、[要件対応](docs/requirements-matrix.md)、[進捗](docs/progress.md)。
 - [技術判断](docs/technical-decisions.md)、[検証結果と制限](docs/test-report.md)、[依存ライセンス](assets/licenses/THIRD_PARTY.md)。
 
 `refinement.md` は未入手です。既存要件で実装を進める旨のユーザー指示を記録して着手しています。将来のBYOK・AI機能とWindows Store公開は今回の実装範囲に含めません。
+
+
+## v0.2.0 追加機能
+
+「書き出す」で、ページ番号（開始番号・表紙除外・対象ページ・位置）と日本語の文字透かしを設定できます。通常は各グループの保存済み設定を維持します。設定を変えると「以下の装飾設定を選択グループすべてに適用」が選択されます。対象ページは画面で先に選択し、「現在選択中のページ」を指定してください。装飾は出力確認画面で確認でき、PDF・Word・Excelに反映されます。作業形式v3には設定とページIDを保存し、v1/v2を読み込めます。旧アプリではv3を開けません。
+
+PDF圧縮の目標は1 MB＝1,000,000 bytes、暗号化後の実サイズで判定します。目標未達では実サイズの了承が必要です。パスワードが保護するのは出力PDFだけで、作業・復旧ファイルは暗号化されません。
+
+インストール時にExplorerメニューを追加するか選べます。Windows 11では複数PDFを選び、「その他のオプションを確認」→「Koharu PDFで結合」を使用します。アプリの「結合依頼」で順序とページ数を確認し、必要なパスワードを入力して結合してください。依頼ごとに新しいグループを作り、既存作業は保持します。読み込み失敗は一覧に表示し、除外する場合はチェックを外します。入力合計は1 GBまでです。
+
+Shellブリッジは選択一覧を1件の依頼として渡します。登録済みWindows COMから配布アプリへの配送は検証済みです。実Explorerでの右クリック操作、別PC、読み込み中DLLを伴うOS再起動は追加の受入確認が必要です。アンインストールは自分の登録だけを解除し、Explorerを強制終了しません。読み込み中の旧DLLは残る場合があります。
+# MSIX / Koharu PDF local preview
+
+MSIX Store preparation is tracked in [docs/msix-progress.md](docs/msix-progress.md). Build the isolated test package with `powershell -NoProfile -File scripts/build-msix.ps1`, then start the local preview with `powershell -NoProfile -File scripts/start-msix-test.ps1`. The preview is an unpackaged executable with separate test data; it does not install or register Explorer integration.
+
+Build the Store candidate with `powershell -NoProfile -File scripts/build-msix.ps1 -Mode Store -ProfilePath packaging/msix/store-profile.json`. Store identity is supplied by the owner. Artifact metadata is written to `output/msix/Store/artifact.json`. Avoid `-SkipBuild` for release candidates: it reuses previous binaries without checking source freshness.
+
+See [verification](docs/msix-test-report.md), [decisions and remaining details](docs/msix-decisions.md), and [submission checklist](docs/store/submission-checklist.md). Installed-package testing, certification and public listing URLs are still pending.
