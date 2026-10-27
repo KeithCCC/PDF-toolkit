@@ -17,6 +17,7 @@ fn project() -> Project {
                         height: 800.,
                         rotation: 0,
                         comments: vec![],
+                        text_edits: Default::default(),
                     })
                     .collect(),
             },

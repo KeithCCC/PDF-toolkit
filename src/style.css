@@ -755,3 +755,54 @@ dialog .hint {
 button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focus-visible { outline: 3px solid var(--focus-ring, #1670cb); outline-offset: 2px; }
 @media (max-width: 1000px) { footer > span:nth-child(2) { display: none; } .brand { margin-right: 8px; } }
 @media (forced-colors: active) { .page-card.selected { outline: 3px solid Highlight; } button { border: 1px solid ButtonText; } }
+/* Reader and text tools share Koharu's existing theme variables. */
+.app-shell[data-mode="view"] #edit-toolbar,
+.app-shell[data-mode="view"] [data-action="import"],
+.app-shell[data-mode="view"] [data-action="office"],
+.app-shell[data-mode="view"] [data-action="edit-text"],
+.app-shell[data-mode="view"] [data-action="add-text"] {display:none}
+.primary-toolbar {flex-wrap:wrap}
+[data-action="open-pending"][hidden] {display:none}
+.app-shell[data-mode="view"] #main {padding:0;overflow:hidden;min-width:0}
+.reader-empty {display:flex;align-items:center;justify-content:center;flex-direction:column;height:100%;min-height:350px;gap:18px;color:var(--muted)}
+.reader-empty>svg {width:76px;height:76px;opacity:.6}
+.reader-empty h1,.reader-empty p {margin:0}
+.pdf-viewer {height:100%;display:flex;flex-direction:column;min-height:0}
+.reader-controls {display:flex;gap:8px;align-items:center;padding:10px 14px;flex-shrink:0;border-bottom:1px solid var(--border);background:var(--bar-bg);flex-wrap:wrap}
+.reader-controls label {display:flex;align-items:center;gap:6px;white-space:nowrap}
+.reader-controls input {width:65px;padding:6px}
+.reader-controls select {padding:7px}
+.reader-layout {display:flex;min-height:0;flex:1}
+.reader-thumbnails {width:58px;flex-shrink:0;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;border-right:1px solid var(--border)}
+.reader-thumbnails button {min-height:48px;background:var(--bar-bg)}
+.reader-scroll {overflow:auto;flex:1;min-width:0;padding:24px;overscroll-behavior:contain}
+.reader-paper {position:relative;background:white;color:#666;box-shadow:0 2px 8px #0002;margin:0 auto 24px;flex-shrink:0;min-width:100px}
+.reader-paper img {position:absolute;inset:0;width:100%;height:100%;object-fit:contain;user-select:none}
+.reader-paper figcaption {position:absolute;right:8px;bottom:6px;font-size:11px}
+.reader-paper.render-error {border:2px solid #c33}
+.text-editor-layout {display:grid;grid-template-columns:minmax(350px,1fr) 285px;gap:18px;height:min(62vh,560px);max-height:calc(90vh - 210px);min-height:300px}
+.text-page-scroll {overflow:auto;background:var(--active-bg);padding:16px;min-width:0}
+.text-page {position:relative;width:100%;background:white;box-shadow:0 2px 8px #0002}
+.text-page>img {display:block;width:100%;height:100%;pointer-events:none;user-select:none}
+#text-regions {position:absolute;inset:0}
+.text-page[data-tool="add"] {cursor:crosshair}
+.text-region {position:absolute;padding:0;min-width:0;border-radius:0;background:#2684ff08;border:1px dashed #2684ff80;cursor:text}
+.text-region:hover,.text-region.selected {border:2px solid #2684ff;background:#2684ff18}
+.text-region.selected {cursor:move}
+.text-region:disabled {border-color:#999;background:#8881}
+#text-editor-form {overflow:auto;padding:2px 6px 12px}
+#text-editor-form fieldset {border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:10px;min-width:0}
+#text-editor-form label {display:flex;flex-direction:column;gap:5px;font-size:12px}
+#text-editor-form textarea,#text-editor-form select,#text-editor-form input {width:100%;box-sizing:border-box}
+#text-editor-form textarea {resize:vertical}
+.text-style-checks {display:flex;gap:12px}
+.text-style-checks label {flex-direction:row!important;align-items:center;white-space:nowrap}
+.text-style-checks input {width:auto!important}
+.text-geometry {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.text-tools {display:flex;gap:10px;margin-bottom:10px}
+@media (max-width:1000px) {.text-editor-layout {grid-template-columns:minmax(260px,1fr) 240px}.reader-controls {gap:4px}}
+
+.text-region:hover:not(:disabled),.text-region.selected:hover:not(:disabled) {background:#2684ff18}
+
+.text-region.selected::after {content:"";position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;background:#2684ff;cursor:nwse-resize}
+.reader-thumbnails button[aria-current="page"] {outline:2px solid var(--focus-ring);outline-offset:-2px}

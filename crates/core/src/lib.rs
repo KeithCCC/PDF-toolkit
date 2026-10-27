@@ -1,6 +1,9 @@
 pub mod compression;
 pub mod convert;
 pub mod decorations;
+pub mod document;
+mod font_metrics;
+pub mod fonts;
 pub mod i18n;
 mod image_placement;
 pub mod merge_request;
@@ -11,3 +14,4 @@ pub mod output;
 pub mod pdf;
 pub mod pipeline;
 pub mod storage;
+pub mod text;

@@ -11,6 +11,8 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 struct Manifest {
     version: u32,
     project: Project,
+    #[serde(default)]
+    document: Option<crate::document::DocumentState>,
 }
 pub fn save(path: &Path, project: &Project, sources: &HashMap<String, Vec<u8>>) -> Result<()> {
     save_checked(path, project, sources, || Ok(()))
@@ -21,13 +23,23 @@ pub fn save_checked(
     sources: &HashMap<String, Vec<u8>>,
     check: impl Fn() -> Result<()>,
 ) -> Result<()> {
+    save_with_document(path, project, sources, None, check)
+}
+pub fn save_with_document(
+    path: &Path,
+    project: &Project,
+    sources: &HashMap<String, Vec<u8>>,
+    document: Option<&crate::document::DocumentState>,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
     check()?;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("manifest.json", options)?;
     zip.write_all(&serde_json::to_vec(&Manifest {
-        version: 3,
+        version: 4,
         project: project.clone(),
+        document: document.cloned(),
     })?)?;
     let used: HashSet<_> = project
         .groups
@@ -56,19 +68,30 @@ pub fn save_checked(
     write_file(path, &bytes, true, &[])
 }
 pub fn load(path: &Path) -> Result<(Project, HashMap<String, Vec<u8>>)> {
+    let (p, s, _) = load_with_document(path)?;
+    Ok((p, s))
+}
+pub fn load_with_document(
+    path: &Path,
+) -> Result<(
+    Project,
+    HashMap<String, Vec<u8>>,
+    crate::document::DocumentState,
+)> {
     let mut zip = ZipArchive::new(std::fs::File::open(path)?)?;
     let mut manifest = String::new();
     zip.by_name("manifest.json")?
         .take(16 * 1024 * 1024)
         .read_to_string(&mut manifest)?;
     let m: Manifest = serde_json::from_str(&manifest)?;
-    anyhow::ensure!(matches!(m.version, 1..=3), crate::ui_message!("r149"));
+    anyhow::ensure!(matches!(m.version, 1..=4), crate::ui_message!("r149"));
     for group in &m.project.groups {
         group.pdf_settings.decorations.validate()?;
     }
     let mut sources = HashMap::new();
     let mut total = 0u64;
     for p in m.project.groups.iter().flat_map(|g| &g.pages) {
+        p.text_edits.validate()?;
         anyhow::ensure!(
             p.source
                 .chars()
@@ -92,7 +115,7 @@ pub fn load(path: &Path) -> Result<(Project, HashMap<String, Vec<u8>>)> {
             sources.insert(p.source.clone(), b);
         }
     }
-    Ok((m.project, sources))
+    Ok((m.project, sources, m.document.unwrap_or_default()))
 }
 pub fn write_file(path: &Path, bytes: &[u8], overwrite: bool, inputs: &[String]) -> Result<()> {
     let parent = path

@@ -1,0 +1,2 @@
+# PDF byte offsets and encrypted contents must survive Windows checkouts exactly.
+*.pdf binary

@@ -4,7 +4,9 @@ Push-Location $projectRoot
 try {
     & cargo build --manifest-path crates/shell-bridge/Cargo.toml --locked --release --lib
     if ($LASTEXITCODE -ne 0) { throw 'Shell bridge build failed' }
-    $source = Join-Path $projectRoot 'crates/shell-bridge/target/release/pdf_toolkit_shell.dll'
+    $taskMetadata = (& cargo metadata --manifest-path crates/shell-bridge/Cargo.toml --format-version 1 --no-deps | ConvertFrom-Json)
+    if ($LASTEXITCODE -ne 0) { throw 'Shell metadata failed' }
+    $source = Join-Path $taskMetadata.target_directory 'release/pdf_toolkit_shell.dll'
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $hash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($source))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }

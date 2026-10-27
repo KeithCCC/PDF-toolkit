@@ -1,3 +1,7 @@
+import {f} from './feature-text';
+import {mountViewer} from './viewer';
+import {openTextEditor,type TextEdits} from './text-editor';
+import type {DocumentState,ViewerPosition} from './document';
 import { t } from "./i18n/index.ts";
 import { getLocale } from './i18n/index.ts';
 import { clearRecovery } from './recovery';
@@ -29,6 +33,7 @@ type Page = {
   height: number;
   rotation: number;
   comments: Comment[];
+  text_edits?: TextEdits;
 };
 type Group = { id: string; name: string; pages: Page[]; pdf_settings: PdfSettings };
 type Snapshot = {
@@ -38,13 +43,19 @@ type Snapshot = {
   canRedo: boolean;
   dirty: boolean;
   recoveryError?: string;
+  document:DocumentState;dirtyGroups:string[];projectDirty:boolean;protected:boolean;signed:boolean;
 };
+const emptyDocument:DocumentState={mode:'view',active_group:'',capabilities:{view:true,copy_text:true,assemble:true,annotate:true,modify_text:true},outputs:{},project_path:null};
+let reader:{dispose:()=>void}|null=null;
+const readerPositions=new Map<string,ViewerPosition>();
+let drainingOpens=false;
+let pendingTextCommit:(()=>Promise<boolean>)|null=null;
 let state: Snapshot = {
   project: { groups: [] },
   names: {},
   canUndo: false,
   canRedo: false,
-  dirty: false,
+  dirty: false,document:emptyDocument,dirtyGroups:[],projectDirty:false,protected:false,signed:false,
 };
 let selected = new Set<string>(),
   anchor = "",
@@ -98,6 +109,7 @@ function toast(message: string, error = false) {
 function shell() {
   document.querySelector("#app")!.innerHTML =
     t("ui000", { p0: localStorage.getItem("theme") ?? "light", p1: btn("open-project", t("ui001")), p2: btn("save-project", t("ui002"), "save"), p3: btn("help", t("ui003")), p4: btn("import", t("ui004"), "plus"), p5: btn("office", t("ui005"), "file"), p6: btn("merge-inbox", t("ui006"), "file", true), p7: btn("export", t("ui007"), "export"), p8: btn("cancel", t("ui008")) });
+  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('toggle-mode',f('edit'))}${btn('edit-text',f('editText'))}${btn('add-text',f('addText'))}${btn('open-pending',f('pending'))}`);
   document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
   $("#theme").addEventListener("change", async (e) => {
     let t = (e.target as HTMLSelectElement).value;
@@ -121,6 +133,9 @@ function shell() {
       );
   });
   document.addEventListener("keydown", (e) => {
+    if(e.ctrlKey && e.key.toLowerCase()==='s' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void savePdf(e.shiftKey);return;}
+    if(e.ctrlKey && e.key.toLowerCase()==='o' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void choosePdf();return;}
+    if(state.document.mode==='view')return;
     if (
       (e.target as Element).matches("input,textarea,select") ||
       $<HTMLDialogElement>("#dialog").open
@@ -242,12 +257,24 @@ function bindInternalDragging() {
     });
 }
 function render() {
+  reader?.dispose();reader=null;
   version++;
   const current = version;
   observer?.disconnect();
   selected = new Set([...selected].filter((id) => pageById(id)));
   if (!state.project.groups.some((g) => g.id === activeGroup))
     activeGroup = state.project.groups[0]?.id ?? "";
+  $('.app-shell').setAttribute('data-mode',state.document.mode);
+  $('.brand span').textContent=f(state.document.mode);
+  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'toggle-mode':state.document.mode==='view'?f('edit'):f('view'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>el.textContent=label);
+  for(const action of ['save-pdf','save-pdf-as','edit-text','add-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || ((action==='edit-text'||action==='add-text')&&!state.document.capabilities.modify_text);}
+  if(state.document.mode==='view') {
+    $('#sidebar').innerHTML=state.project.groups.map(g=>`<button data-action="group" data-id="${esc(g.id)}" class="${g.id===activeGroup?'active':''}">${esc(g.name)} <small>${g.pages.length}</small></button>`).join('');
+    const group=state.project.groups.find(g=>g.id===activeGroup);
+    if(!group?.pages.length)$('#main').innerHTML=`<div class="reader-empty">${icon('file')}<h1>Koharu PDF</h1><p>${f('read')}</p>${btn('open-pdf',f('open'),'file')}</div>`;
+    else {let position=readerPositions.get(group.id);if(!position){position={page:0,zoom:1,fit:'width'};readerPositions.set(group.id,position);}reader=mountViewer($('#main'),{pages:group.pages,position,renderPage:(index,width)=>call({op:'render_document_page',groupId:group.id,index,width}),onEdit:()=>void switchMode('edit'),onError:error=>toast(String(error),true)});}
+    selection();return;
+  }
   $("#sidebar").innerHTML =
     t("ui020", { p0: state.project.groups.length, p1: state.project.groups.map((g, i) => t("ui021", { p0: g.id === activeGroup ? "active" : "", p1: g.id, p2: icon("file"), p3: esc(g.name), p4: g.pages.length, p5: i + 1 })).join("") });
   $("#main").innerHTML =
@@ -439,6 +466,7 @@ async function work<T>(message: string, fn: () => Promise<T>): Promise<T> {
     busy = false;
     $("#busy").hidden = true;
     originalParent.append(busyElement);
+    queueMicrotask(()=>void drainActivations());
   }
 }
 async function change(req: object) {
@@ -493,7 +521,7 @@ function dialog(title: string, body: string, wide = false) {
   d.innerHTML = t("ui038", { p0: esc(title), p1: body });
   d.showModal();
   d.oncancel=(event)=>{if(busy)event.preventDefault();};
-  d.addEventListener('close',()=>{if(previousFocus?.isConnected)previousFocus.focus();},{once:true});
+  d.addEventListener('close',()=>{if(previousFocus?.isConnected)previousFocus.focus();queueMicrotask(()=>void drainActivations());},{once:true});
   return d;
 }
 function askText(
@@ -523,6 +551,7 @@ function askText(
   });
 }
 async function importPaths(paths: string[]) {
+  if(state.document.mode!=='edit' && !await switchMode('edit'))return;
   for (const path of paths) {
     if (!path.toLowerCase().endsWith(".pdf")) {
       toast(
@@ -554,6 +583,74 @@ async function importPaths(paths: string[]) {
     }
     render();
   }
+}
+async function switchMode(mode:'view'|'edit') {
+  if(busy)return false;
+  if(mode==='edit' && state.document.mode!=='edit' && state.signed && !await confirm(f('signed'),{title:f('edit'),kind:'warning'}))return false;
+  const fromView=state.document.mode==='view'&&mode==='edit';
+  if(fromView){const group=state.project.groups.find(g=>g.id===activeGroup);const position=readerPositions.get(activeGroup);const page=group?.pages[position?.page??0];if(page){selected=new Set([page.id]);anchor=page.id;}}
+  try {state=await work(f('loading'),()=>call<Snapshot>({op:'set_mode',mode}));render();if(fromView)requestAnimationFrame(()=>document.querySelector<HTMLElement>(`.page-card[data-id="${anchor}"]`)?.scrollIntoView({block:'center'}));return true;}catch(error){toast(String(error),true);return false;}
+}
+async function choosePdf() {
+  if(busy)return;
+  const path=await open({multiple:false,filters:[{name:'PDF',extensions:['pdf']}]});
+  if(path)await openPdf(path as string);
+}
+async function openPdf(path:string) {
+  if(!await resolveUnsaved())return false;
+  let password:string|undefined;
+  for(let attempt=0;attempt<2;attempt++) {
+    try {state=await work(f('loading'),()=>call<Snapshot>({op:'open_document',path,password,discard:true}));cache.clear();selected.clear();activeGroup='';render();toast(path);return true;}
+    catch(error){if(attempt===1){toast(String(error),true);return false;}const input=await askText(f('open'),`${String(error)}\n${f('password')}`,'',true);if(input===null)return false;password=input;}
+  }
+  return false;
+}
+async function savePdf(saveAs=false,groupId=activeGroup):Promise<boolean> {
+  if(busy || !groupId)return false;
+  try {
+    let result=await work(f('saving'),()=>call<any>({op:'prepare_document_save',groupId,saveAs}));
+    if(result.needsPassword){const password=await askText(f('save'),f('password'),'',true);if(password===null)return false;result=await work(f('saving'),()=>call<any>({op:'prepare_document_save',groupId,saveAs,password}));}
+    if(result.requiresAdvanced){toast(result.message,true);await exportDialog([groupId]);return false;}
+    if(result.unchanged){toast(f('saved'));return true;}
+    let path:string|null=null;
+    if(result.needsPath){path=await save({defaultPath:result.destination??result.defaultName,filters:[{name:'PDF',extensions:['pdf']}]});if(!path)return false;}
+    let acknowledgeUnmet=false;
+    if(result.report?.met_target===false){acknowledgeUnmet=await confirm(`${f('target')}\n${(result.report.final_bytes/1_000_000).toFixed(3)} MB`,{title:f('save'),kind:'warning'});if(!acknowledgeUnmet)return false;}
+    const saved=await work(f('saving'),()=>call<{snapshot:Snapshot;path:string}>({op:'commit_document_save',token:result.token,...(path?{path,overwrite:true}:{}),acknowledgeUnmet}));
+    state=saved.snapshot;render();toast(`${f('saved')} ${saved.path}`);return true;
+  }catch(error){toast(String(error),true);return false;}
+}
+async function saveWorkspace(saveAs=false) {
+  const path=(!saveAs&&state.document.project_path)||await save({defaultPath:state.document.project_path??t('ui087'),filters:[{name:t('ui088'),extensions:['pdftk']}]});
+  if(!path)return false;
+  try{state=await work(t('ui089'),()=>call<Snapshot>({op:'save_project',path}));render();toast(t('ui090'));return true;}catch(error){toast(String(error),true);return false;}
+}
+async function resolveUnsaved():Promise<boolean> {
+  if(!state.dirty)return true;
+  const choice=await new Promise<'save'|'discard'|'cancel'>(resolve=>{
+    const groups=state.project.groups.filter(g=>state.dirtyGroups.includes(g.id));
+    const d=dialog(f('unsaved'),`<p>${f('unsavedNote')}</p><ul>${groups.map(g=>`<li>${esc(g.name)}</li>`).join('')}${state.projectDirty?`<li>${f('project')}</li>`:''}</ul><div class="dialog-actions"><button id="unsaved-cancel">${f('cancel')}</button><button id="unsaved-discard">${f('discard')}</button><button id="unsaved-save" class="primary">${f('saveAll')}</button></div>`);
+    let settled=false;const finish=(answer:'save'|'discard'|'cancel')=>{if(settled)return;settled=true;closeDialog();resolve(answer);};
+    $('#unsaved-save').onclick=()=>finish('save');$('#unsaved-discard').onclick=()=>finish('discard');$('#unsaved-cancel').onclick=()=>finish('cancel');d.addEventListener('close',()=>finish('cancel'),{once:true});
+  });
+  if(choice==='cancel')return false;if(choice==='discard')return true;
+  for(const gid of [...state.dirtyGroups]){if(!await savePdf(false,gid))return false;}
+  if(state.projectDirty&&!await saveWorkspace())return false;
+  return !state.dirty;
+}
+async function drainActivations() {
+  if(drainingOpens||busy||$<HTMLDialogElement>('#dialog').open)return;
+  drainingOpens=true;
+  try {
+    for(;;){const queue=await call<{requests:{id:number;paths:string[]}[];errors:string[]}>({op:'pending_activations'});
+      if(queue.errors.length)toast(queue.errors.at(-1)!,true);
+      const button=$<HTMLButtonElement>('[data-action="open-pending"]');button.hidden=!queue.requests.length;
+      const request=queue.requests[0];if(!request)break;
+      let completed=true;for(const path of request.paths){if(!await openPdf(path)){completed=false;break;}}
+      if(!completed)break;
+      await call({op:'complete_activation',id:request.id});
+    }
+  }catch(error){toast(String(error),true);}finally{drainingOpens=false;}
 }
 async function exportDialog(groups: string[] = []) {
   if (!allPages().length) return;
@@ -681,6 +778,8 @@ async function exportDialog(groups: string[] = []) {
             }),
           );
           closeDialog();
+          state = await call<Snapshot>({ op: "state" });
+          render();
           toast(t("ui060", { p0: path }));
         } catch (err) {
           toast(String(err), true);
@@ -909,6 +1008,18 @@ async function action(name: string, el: HTMLElement) {
   }
   if (busy) return;
   switch (name) {
+    case 'open-pdf': await choosePdf(); break;
+    case 'save-pdf': await savePdf(false); break;
+    case 'save-pdf-as': await savePdf(true); break;
+    case 'toggle-mode': await switchMode(state.document.mode==='view'?'edit':'view'); break;
+    case 'open-pending': await drainActivations(); break;
+    case 'edit-text':
+    case 'add-text': {
+      if(!await switchMode('edit'))break;
+      const page=[...selected].map(pageById).find(Boolean)??state.project.groups.find(g=>g.id===activeGroup)?.pages[0];
+      if(page){const editor=await openTextEditor({page,tool:name==='add-text'?'add':'edit',call,change,dialog,notice:toast,save:()=>savePdf(false)});const d=$<HTMLDialogElement>('#dialog');if(d.open){pendingTextCommit=editor.commit;d.addEventListener('close',()=>{pendingTextCommit=null;},{once:true});}}
+      break;
+    }
     case "import": {
       const paths = await open({
         multiple: true,
@@ -918,6 +1029,7 @@ async function action(name: string, el: HTMLElement) {
       break;
     }
     case "sample":
+      if(!await switchMode("edit"))break;
       await change({ op: "sample" });
       break;
     case "undo":
@@ -937,12 +1049,14 @@ async function action(name: string, el: HTMLElement) {
       break;
     case "group":
       activeGroup = el.dataset.id!;
-      $(`#group-${activeGroup}`).scrollIntoView({ behavior: "smooth" });
+      state=await call({op:'active_document',groupId:activeGroup});
+      if(state.document.mode==='view')render();else $(`#group-${activeGroup}`).scrollIntoView({ behavior: "smooth" });
       break;
     case "group-export":
       await exportDialog([el.dataset.id!]);
       break;
     case "export":
+      if(!await switchMode("edit"))break;
       await exportDialog();
       break;
     case "split":
@@ -1015,28 +1129,9 @@ async function action(name: string, el: HTMLElement) {
       }
       break;
     }
-    case "save-project": {
-      const path = await save({
-        defaultPath: t("ui087"),
-        filters: [{ name: t("ui088"), extensions: ["pdftk"] }],
-      });
-      if (path) {
-        state = await work(t("ui089"), () =>
-          call({ op: "save_project", path }),
-        );
-        selection();
-        toast(t("ui090"));
-      }
-      break;
-    }
+    case "save-project": {await saveWorkspace(true);break;}
     case "open-project": {
-      if (
-        state.dirty &&
-        !(await confirm(t("ui091"), {
-          title: t("ui001"),
-        }))
-      )
-        return;
+      if(!await resolveUnsaved())return;
       const path = await open({
         multiple: false,
         filters: [{ name: t("ui088"), extensions: ["pdftk"] }],
@@ -1074,7 +1169,9 @@ shell();
 render();
 if(settingsInfo?.warning)toast(s('settingsError'),true);
 if (isTauri()) {
-  startMergeInbox({dialog,close:closeDialog,work,call,change,notice:toast,busy:()=>busy});
+  state=await call({op:'state'});render();
+  startMergeInbox({dialog,close:closeDialog,work,call,change:async request=>{if(state.document.mode==='view'&&!await switchMode('edit'))return false;return change(request);},notice:toast,busy:()=>busy});
+  await listen('activation-available',()=>{void drainActivations();});
   await listen<{ message: string; percent: number }>("job-progress", (e) => {
     $("#busy-message").textContent = e.payload.message;
     $<HTMLProgressElement>("#progress").value = e.payload.percent;
@@ -1083,7 +1180,9 @@ if (isTauri()) {
     toast(t("ui096", { p0: e.payload }), true),
   );
   await getCurrentWindow().onDragDropEvent((e) => {
-    if (e.payload.type === "drop" && !busy) void importPaths(e.payload.paths);
+    if (e.payload.type === "drop" && !busy) {
+      if(state.document.mode==='view' && e.payload.paths.length===1)void openPdf(e.payload.paths[0]);else void importPaths(e.payload.paths);
+    }
   });
   await getCurrentWindow().onCloseRequested(async (e) => {
     if (busy) {
@@ -1091,19 +1190,9 @@ if (isTauri()) {
       toast(t("ui097"), true);
       return;
     }
-    if (state.dirty) {
-      e.preventDefault();
-      if (
-        await confirm(
-          state.recoveryError
-            ? t("ui098")
-            : preferences.autosave ? t("ui099") : s('exitUnsaved'),
-          { title: t("ui100") },
-        )
-      ) {
-        await getCurrentWindow().destroy();
-      }
-    }
+    if(pendingTextCommit){e.preventDefault();if(!await pendingTextCommit())return;closeDialog();if(await resolveUnsaved())await getCurrentWindow().destroy();return;}
+    if (state.dirty) {e.preventDefault();if(await resolveUnsaved())await getCurrentWindow().destroy();}
+
   });
   try {
     office = await call({ op: "detect" });
@@ -1118,13 +1207,13 @@ if (isTauri()) {
         t("ui102"),
       );
       $("#recover-project").onclick = async () => {
-        if (await change({ op: "recover" })) closeDialog();
+        if (await change({ op: "recover" })) {closeDialog();void drainActivations();}
       };
       $("#discard-recovery").onclick = async () => {
         await call({ op: "discard_recovery" });
-        closeDialog();
+        closeDialog();void drainActivations();
       };
-    }
+    } else {await drainActivations();}
   } catch (err) {
     toast(String(err), true);
   }

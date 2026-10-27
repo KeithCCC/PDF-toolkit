@@ -21,6 +21,16 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; OpenWith registration advertises support; Windows retains the user's default.
+  WriteRegStr HKCU "Software\Classes\${BUNDLEID}.PDF" "" "${PRODUCTNAME} PDF"
+  WriteRegStr HKCU "Software\Classes\${BUNDLEID}.PDF" "KoharuOwner" "$INSTDIR\${MAINBINARYNAME}.exe"
+  WriteRegStr HKCU "Software\Classes\${BUNDLEID}.PDF\DefaultIcon" "" '"$INSTDIR\${MAINBINARYNAME}.exe",0'
+  WriteRegStr HKCU "Software\Classes\${BUNDLEID}.PDF\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\.pdf\OpenWithProgids" "${BUNDLEID}.PDF" ""
+  WriteRegStr HKCU "Software\DailyAILab\${BUNDLEID}\Capabilities" "ApplicationName" "${PRODUCTNAME}"
+  WriteRegStr HKCU "Software\DailyAILab\${BUNDLEID}\Capabilities" "ApplicationDescription" "View and edit PDF documents locally"
+  WriteRegStr HKCU "Software\DailyAILab\${BUNDLEID}\Capabilities\FileAssociations" ".pdf" "${BUNDLEID}.PDF"
+  WriteRegStr HKCU "Software\RegisteredApplications" "${BUNDLEID}" "Software\DailyAILab\${BUNDLEID}\Capabilities"
   ; Retire the old display-name entry only when this installer replaced its EXE.
   ReadRegStr $0 HKCU "${PDFTK_LEGACY_UNINSTALL}" "InstallLocation"
   StrCpy $2 $0 1
@@ -42,6 +52,7 @@
       Delete "$DESKTOP\PDF Toolkit.lnk"
     ${EndIf}
   ${EndIf}
+  !if "${BUNDLEID}" == "lab.dailyai.pdf-toolkit"
   MessageBox MB_YESNO|MB_ICONQUESTION "Explorerに「Koharu PDFで結合」メニューを追加しますか？（Windows 11では「その他のオプションを確認」内）" /SD IDYES IDNO pdftk_skip_shell
   WriteRegStr HKCU "${PDFTK_COM}" "PDFToolkitOwner" "$INSTDIR\pdf-toolkit.exe"
   WriteRegStr HKCU "${PDFTK_COM}\InprocServer32" "" "$INSTDIR\${PDFTK_SHELL_DLL}"
@@ -60,10 +71,18 @@
   StrCmp $0 "$INSTDIR\pdf-toolkit.exe" 0 +2
     DeleteRegKey HKCU "${PDFTK_COM}"
   pdftk_shell_done:
+  !endif
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ReadRegStr $0 HKCU "Software\Classes\${BUNDLEID}.PDF" "KoharuOwner"
+  ${If} $0 == "$INSTDIR\${MAINBINARYNAME}.exe"
+    DeleteRegKey HKCU "Software\Classes\${BUNDLEID}.PDF"
+    DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "${BUNDLEID}.PDF"
+    DeleteRegKey HKCU "Software\DailyAILab\${BUNDLEID}"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "${BUNDLEID}"
+  ${EndIf}
   ReadRegStr $0 HKCU "${PDFTK_VERB}" "PDFToolkitOwner"
   StrCmp $0 "$INSTDIR\pdf-toolkit.exe" 0 +2
     DeleteRegKey HKCU "${PDFTK_VERB}"

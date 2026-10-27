@@ -19,12 +19,24 @@ use std::{
     },
 };
 use tauri::{Emitter, Manager};
+mod activation;
+mod documents;
 mod merge_queue;
+mod save;
 mod settings;
 #[path = "../../shared/windows_context.rs"]
 mod windows_context;
 #[derive(Default)]
 struct Session {
+    document: pdf_toolkit_core::document::DocumentState,
+    document_info: Option<pdf_toolkit_core::document::DocumentInfo>,
+    edit_initialized: bool,
+    protected: bool,
+    signed: bool,
+    passwords: HashMap<String, String>,
+    save_passwords: HashMap<String, String>,
+    single_save: Option<save::PendingSave>,
+    recovery_owned: bool,
     project: Project,
     sources: HashMap<String, Vec<u8>>,
     names: HashMap<String, String>,
@@ -32,6 +44,7 @@ struct Session {
     undo: Vec<Project>,
     redo: Vec<Project>,
     pending: Vec<(String, Vec<u8>)>,
+    export_groups: Vec<Group>,
     output_token: Option<String>,
     output_reports: Vec<OutputReport>,
     comparisons: Vec<(Vec<u8>, Vec<u8>, usize)>,
@@ -40,6 +53,7 @@ struct Session {
     recovery_error: Option<String>,
 }
 struct State {
+    activations: Mutex<activation::ActivationQueue>,
     inbox: Mutex<merge_queue::Inbox>,
     session: Mutex<Session>,
     cancel: AtomicBool,
@@ -49,15 +63,42 @@ struct State {
     settings: Mutex<settings::Settings>,
     settings_error: Option<String>,
 }
-fn save_recovery(state: &State, session: &Session) -> Option<String> {
+fn save_recovery(state: &State, session: &mut Session) -> Option<String> {
     match state.settings.lock() {
         Ok(settings) if settings.autosave => {
-            storage::save(&state.recovery, &session.project, &session.sources)
-                .err()
-                .map(|e| e.to_string())
+            let result = storage::save_with_document(
+                &state.recovery,
+                &session.project,
+                &session.sources,
+                Some(&session.document),
+                || Ok(()),
+            );
+            if result.is_ok() {
+                session.recovery_owned = true;
+            }
+            result.err().map(|e| e.to_string())
         }
         Ok(_) => None,
         Err(_) => Some("Settings are unavailable".into()),
+    }
+}
+fn update_recovery_after_save(state: &State, s: &mut Session) {
+    if !s.recovery_owned {
+        return;
+    }
+    if s.document.has_unsaved(&s.project) {
+        s.recovery_error = save_recovery(state, s);
+    } else {
+        s.recovery_error = if state.recovery.exists() {
+            std::fs::remove_file(&state.recovery)
+                .err()
+                .map(|e| e.to_string())
+        } else {
+            None
+        };
+        if s.recovery_error.is_none() {
+            s.recovery_owned = false;
+        }
     }
 }
 fn uri(b: Vec<u8>) -> String {
@@ -79,7 +120,7 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 fn snapshot(s: &Session) -> Value {
-    json!({"project":s.project,"names":s.names,"canUndo":!s.undo.is_empty(),"canRedo":!s.redo.is_empty(),"dirty":s.dirty,"recoveryError":s.recovery_error})
+    json!({"project":s.project,"names":s.names,"canUndo":!s.undo.is_empty(),"canRedo":!s.redo.is_empty(),"dirty":s.document.has_unsaved(&s.project),"recoveryError":s.recovery_error,"document":s.document,"dirtyGroups":s.project.groups.iter().filter(|g|!g.pages.is_empty() && s.document.is_dirty(g)).map(|g|g.id.clone()).collect::<Vec<_>>(),"projectDirty":s.document.project_dirty(&s.project),"protected":s.protected,"signed":s.signed})
 }
 fn checkpoint(s: &mut Session, old: Project) {
     s.undo.push(old);
@@ -90,10 +131,19 @@ fn checkpoint(s: &mut Session, old: Project) {
     s.dirty = true;
 }
 fn clear_output(s: &mut Session) {
+    s.single_save = None;
     s.pending.clear();
+    s.export_groups.clear();
     s.output_token = None;
     s.output_reports.clear();
     s.comparisons.clear();
+}
+fn record_pdf_export(s: &mut Session, index: usize, path: &std::path::Path) -> Result<()> {
+    if let Some(group) = s.export_groups.get(index).cloned() {
+        let binding = pdf_toolkit_core::document::DestinationBinding::capture(path)?;
+        s.document.mark_saved(&group, Some(binding))?;
+    }
+    Ok(())
 }
 fn authorize_output(s: &Session, request: &Value) -> Result<()> {
     anyhow::ensure!(
@@ -112,6 +162,49 @@ fn authorize_output(s: &Session, request: &Value) -> Result<()> {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+    #[test]
+    fn pdf_export_marks_only_written_groups_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.pdf");
+        std::fs::write(&path, b"exported PDF candidate").unwrap();
+        let mut s = Session::default();
+        let mut group = Group {
+            id: "exported".into(),
+            name: "exported".into(),
+            pages: vec![],
+            pdf_settings: Default::default(),
+        };
+        group.pages.push(model::Page {
+            id: "page".into(),
+            source: "source".into(),
+            source_name: String::new(),
+            source_path: String::new(),
+            index: 0,
+            width: 100.,
+            height: 100.,
+            rotation: 0,
+            comments: vec![],
+            text_edits: Default::default(),
+        });
+        s.project.groups = vec![group.clone()];
+        s.export_groups = vec![group.clone()];
+        assert!(s.document.is_dirty(&group));
+        record_pdf_export(&mut s, 0, &path).unwrap();
+        assert!(!s.document.is_dirty(&group));
+        assert_eq!(
+            s.document.outputs[&group.id]
+                .destination
+                .as_ref()
+                .unwrap()
+                .canonical_path,
+            path.canonicalize().unwrap()
+        );
+        // Office output has no PDF group mapping and must not acknowledge PDF edits.
+        s.export_groups.clear();
+        s.project.groups[0].pages[0].rotation = 90;
+        record_pdf_export(&mut s, 0, &path).unwrap();
+        assert!(s.document.is_dirty(&s.project.groups[0]));
+    }
     #[test]
     fn stale_output_token_and_unacknowledged_target_are_rejected() {
         let mut session = Session {
@@ -201,6 +294,21 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
     if op == "state" {
         return Ok(snapshot(&s));
     }
+    if op == "pending_activations" {
+        let queue = state
+            .activations
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Open queue unavailable"))?;
+        return Ok(json!({"requests":queue.pending(),"errors":queue.errors}));
+    }
+    if op == "complete_activation" {
+        state
+            .activations
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Open queue unavailable"))?
+            .complete(v["id"].as_u64().context("Missing open request ID")?)?;
+        return Ok(Value::Null);
+    }
     if op == "settings" {
         return Ok(json!({
             "settings": state.settings.lock().map_err(|_| anyhow::anyhow!("Settings unavailable"))?.clone(),
@@ -252,12 +360,29 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             .settings
             .lock()
             .map_err(|_| anyhow::anyhow!("Settings unavailable"))?;
+        let write_snapshot =
+            next.autosave && !current.autosave && s.document.has_unsaved(&s.project);
         settings::update(
             &state.recovery.with_file_name("settings.json"),
             &mut current,
             next,
-            || storage::save(&state.recovery, &s.project, &s.sources),
+            || {
+                if write_snapshot {
+                    storage::save_with_document(
+                        &state.recovery,
+                        &s.project,
+                        &s.sources,
+                        Some(&s.document),
+                        || Ok(()),
+                    )
+                } else {
+                    Ok(())
+                }
+            },
         )?;
+        if write_snapshot {
+            s.recovery_owned = true;
+        }
         if current.autosave {
             s.recovery_error = None;
         }
@@ -299,6 +424,17 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let e = Engine::new(&state.dll)?;
+    if let Some(result) = documents::handle(&mut s, &e, &v)? {
+        return Ok(result);
+    }
+    if op == "prepare_document_save" {
+        return save::prepare_cancellable(&mut s, &e, &v, check);
+    }
+    if op == "commit_document_save" {
+        let result = save::commit_cancellable(&mut s, &e, &v, check)?;
+        update_recovery_after_save(state, &mut s);
+        return Ok(json!({"snapshot":snapshot(&s),"path":result["path"]}));
+    }
     if op == "merge_inspect" {
         return merge_queue::inspect(state, &e, &v);
     }
@@ -316,14 +452,20 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             .find(|p| p.id == pid)
             .context(pdf_toolkit_core::i18n::text("r004"))?;
         let width = v["width"].as_i64().unwrap_or(250) as i32;
-        return Ok(json!(uri(e.render(
+        let original_edits = Default::default();
+        let edits = if v["originalText"] == true {
+            &original_edits
+        } else {
+            &p.text_edits
+        };
+        let edited = e.apply_page_text_edits(
             s.sources
                 .get(&p.source)
                 .context(pdf_toolkit_core::i18n::text("r005"))?,
             p.index,
-            width,
-            true
-        )?)));
+            edits,
+        )?;
+        return Ok(json!(uri(e.render(&edited, p.index, width, true)?)));
     }
     if op == "comment_image" {
         let c: Comment = serde_json::from_value(v["comment"].clone())?;
@@ -473,6 +615,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         check()?;
         let names: Vec<_> = pending.iter().map(|(n, _)| n.clone()).collect();
         s.pending = pending;
+        s.export_groups = if format == "pdf" { groups } else { vec![] };
         s.output_reports = reports;
         s.comparisons = comparisons;
         let token = model::id();
@@ -523,8 +666,9 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         anyhow::ensure!(dir.is_dir(), pdf_toolkit_core::ui_message!("r020"));
         let overwrite = v["overwrite"].as_bool().unwrap_or(false);
         let mut written = vec![];
-        for (n, b) in &s.pending {
+        for index in 0..s.pending.len() {
             check()?;
+            let (n, b) = &s.pending[index];
             let path = dir.join(n);
             storage::write_file(&path, b, overwrite, &s.inputs).with_context(|| {
                 pdf_toolkit_core::ui_message!(
@@ -538,6 +682,8 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 )
                 .to_string()
             })?;
+            record_pdf_export(&mut s, index, &path)?;
+            update_recovery_after_save(state, &mut s);
             written.push(path);
         }
         clear_output(&mut s);
@@ -549,8 +695,13 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             path.extension().is_some_and(|x| x == "pdftk"),
             pdf_toolkit_core::ui_message!("r022")
         );
-        storage::save_checked(&path, &s.project, &s.sources, check)?;
+        documents::prepare_project(&mut s, &e)?;
+        let mut document = s.document.clone();
+        document.mark_project_saved(&s.project, path.clone())?;
+        storage::save_with_document(&path, &s.project, &s.sources, Some(&document), check)?;
+        s.document = document;
         s.dirty = false;
+        update_recovery_after_save(state, &mut s);
         return Ok(snapshot(&s));
     }
     if op == "discard_recovery" {
@@ -560,8 +711,17 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let before = s.project.clone();
+    if !matches!(op, "open_project" | "recover") {
+        s.document.authorize(op)?;
+    }
     clear_output(&mut s);
     match op {
+        "replace_unavailable_fonts" => {
+            documents::replace_unavailable_fonts(&mut s, &e, field(&v, "family")?)?
+        }
+        "upsert_text_box" | "delete_text_box" | "apply_text_edit" => {
+            documents::edit_text(&mut s, &e, &v)?
+        }
         "merge_accept" => merge_queue::accept(state, &mut s, &e, &v)?,
         "set_output_settings" => {
             let settings: PdfOutputSettings = serde_json::from_value(v["settings"].clone())?;
@@ -669,7 +829,19 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             } else {
                 PathBuf::from(field(&v, "path")?)
             };
-            let (p, sources) = storage::load(&path)?;
+            let (p, sources, mut document) = storage::load_with_document(&path)?;
+            document.mode = pdf_toolkit_core::document::DocumentMode::Edit;
+            if op == "open_project" {
+                document.mark_project_saved(&p, path.clone())?;
+            }
+            s.document = document;
+            s.edit_initialized = true;
+            s.protected = s.document.outputs.values().any(|o| o.protected_original);
+            s.signed = s.document.outputs.values().any(|o| o.signed_original);
+            s.recovery_owned = op == "recover";
+            s.document_info = None;
+            s.passwords.clear();
+            s.save_passwords.clear();
             s.project = p;
             s.sources = sources;
             s.names = s
@@ -845,7 +1017,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 s.project = p;
             }
             s.dirty = true;
-            s.recovery_error = save_recovery(state, &s);
+            s.recovery_error = save_recovery(state, &mut s);
             return Ok(snapshot(&s));
         }
         "redo" => {
@@ -854,13 +1026,14 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 s.project = p;
             }
             s.dirty = true;
-            s.recovery_error = save_recovery(state, &s);
+            s.recovery_error = save_recovery(state, &mut s);
             return Ok(snapshot(&s));
         }
         _ => anyhow::bail!(pdf_toolkit_core::ui_message!("r032", op)),
     }
+    documents::after_change(&mut s, &before, op);
     checkpoint(&mut s, before);
-    s.recovery_error = save_recovery(state, &s);
+    s.recovery_error = save_recovery(state, &mut s);
     Ok(snapshot(&s))
 }
 #[tauri::command]
@@ -950,7 +1123,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if let Some(state) = app.try_state::<Arc<State>>() {
-                merge_queue::receive(&state, &args);
+                activation::receive(&state, &args);
+                let _=app.emit("activation-available",());
             }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -976,6 +1150,7 @@ fn main() {
             let loaded_settings = settings::load(&data.join("settings.json"));
             let settings_error = loaded_settings.as_ref().err().map(ToString::to_string);
             let state = Arc::new(State {
+                activations:Mutex::new(Default::default()),
                 inbox: Mutex::new(Default::default()),
                 session: Mutex::new(Session::default()),
                 cancel: AtomicBool::new(false),
@@ -987,10 +1162,10 @@ fn main() {
             });
             app.manage(state.clone());
             merge_queue::resume(&state);
-            merge_queue::receive(&state, &std::env::args().collect::<Vec<_>>());
+            activation::receive(&state, &std::env::args().collect::<Vec<_>>());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![dispatch, cancel, merge_inbox])
         .run(tauri::generate_context!())
-        .expect(pdf_toolkit_core::i18n::text("r035"));
+        .unwrap_or_else(|error|panic!("{}: {error}",pdf_toolkit_core::i18n::text("r035")));
 }

@@ -17,3 +17,5 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tempfile = "3"
 roxmltree = "0.21"
 getrandom = "0.4"
+sha2 = "0.10"
+ttf-parser = "0.25"

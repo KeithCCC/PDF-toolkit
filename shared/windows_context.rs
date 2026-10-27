@@ -15,6 +15,8 @@ pub fn data_path(local: &Path, family: Option<&str>, channel: &str) -> PathBuf {
             .join("KoharuPDF"),
         None => local.join(match channel {
             "msix-test" => "KoharuPDF.Verification",
+            "viewer-test" => "KoharuPDF.ViewerVerification",
+            "viewer-nsis-test" => "KoharuPDF.ViewerNsisVerification",
             "msix-store" => "KoharuPDF.Store",
             _ => "lab.dailyai.pdf-toolkit",
         }),

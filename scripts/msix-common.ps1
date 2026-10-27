@@ -22,11 +22,12 @@ function New-MsixManifest($Profile, [string]$Clsid) {
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
- IgnorableNamespaces="uap desktop4 desktop5 com rescap">
+ IgnorableNamespaces="uap uap3 desktop4 desktop5 com rescap">
  <Identity Name="$identity" Publisher="$publisher" Version="$($Profile.Version)" ProcessorArchitecture="x64" />
  <Properties><DisplayName>Koharu PDF</DisplayName><PublisherDisplayName>$display</PublisherDisplayName><Logo>Assets\StoreLogo.png</Logo></Properties>
  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="$($Profile.MinimumVersion)" MaxVersionTested="10.0.26100.0" /></Dependencies>
@@ -34,6 +35,7 @@ function New-MsixManifest($Profile, [string]$Clsid) {
  <Applications><Application Id="App" Executable="pdf-toolkit.exe" EntryPoint="Windows.FullTrustApplication">
   <uap:VisualElements DisplayName="Koharu PDF" Description="Organize and export PDF documents locally" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
   <Extensions>
+   <uap:Extension Category="windows.fileTypeAssociation"><uap3:FileTypeAssociation Name="koharupdf" Parameters="&quot;%1&quot;"><uap:DisplayName>Koharu PDF</uap:DisplayName><uap:SupportedFileTypes><uap:FileType>.pdf</uap:FileType></uap:SupportedFileTypes></uap3:FileTypeAssociation></uap:Extension>
    <com:Extension Category="windows.comServer"><com:ComServer><com:SurrogateServer DisplayName="Koharu PDF merge"><com:Class Id="$Clsid" Path="pdf_toolkit_shell.dll" ThreadingModel="STA"/></com:SurrogateServer></com:ComServer></com:Extension>
    <desktop4:Extension Category="windows.fileExplorerContextMenus"><desktop4:FileExplorerContextMenus><desktop5:ItemType Type=".pdf"><desktop5:Verb Id="KoharuPdfMerge" Clsid="$Clsid"/></desktop5:ItemType></desktop4:FileExplorerContextMenus></desktop4:Extension>
   </Extensions>

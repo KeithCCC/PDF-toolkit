@@ -10,7 +10,7 @@
 
 **Spec:** [Viewer, text editing and direct saving design](../specs/2026-10-28-viewer-text-save-design.md)
 
-**Status:** Planning only. Product direction approved in conversation. Engineering proposals and checkpoint results remain reviewable. No tests in this document have been executed as part of planning.
+**Status:** Implementation and testing authorized in conversation. Tasks 1–8 are implemented and locally verified, including the independent review's regression fixes. Task 9 is partially verified: final NSIS install/activation/repair/uninstall and unsigned MSIX packaging pass; installed MSIX, WACK and the manual release matrix remain pending. See [verification results and supported limits](../../verification/viewer-text-save.md). The detailed checkboxes below preserve the original engineering checklist; the verification report records the actual implemented tests and remaining gates.
 
 ## Global Constraints
 

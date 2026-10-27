@@ -25,6 +25,8 @@ pub struct Page {
     pub height: f32,
     pub rotation: i32,
     pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub text_edits: crate::text::PageTextEdits,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Group {
@@ -84,6 +86,12 @@ pub fn transfer(
                 .copy_page_id(&old_id, &p.id);
             for c in &mut p.comments {
                 c.id = id();
+            }
+            for b in &mut p.text_edits.boxes {
+                b.id = id();
+            }
+            for r in &mut p.text_edits.replacements {
+                r.replacement.id = id();
             }
         }
     } else {

@@ -270,13 +270,45 @@ pub fn apply(
     settings: &Decorations,
     check: impl Fn() -> Result<()>,
 ) -> Result<Vec<u8>> {
+    let ids: Vec<_> = pages.iter().map(|p| p.id.as_str()).collect();
+    apply_with_labels(
+        bytes,
+        pages,
+        settings,
+        labels(&ids, &settings.numbering)?,
+        check,
+    )
+}
+pub fn apply_single_page(
+    bytes: &[u8],
+    pages: &[Page],
+    index: usize,
+    settings: &Decorations,
+    check: impl Fn() -> Result<()>,
+) -> Result<Vec<u8>> {
+    let ids: Vec<_> = pages.iter().map(|p| p.id.as_str()).collect();
+    let labels = labels(&ids, &settings.numbering)?;
+    let page = pages.get(index).context("Decoration page missing")?;
+    apply_with_labels(
+        bytes,
+        std::slice::from_ref(page),
+        settings,
+        vec![labels[index].clone()],
+        check,
+    )
+}
+fn apply_with_labels(
+    bytes: &[u8],
+    pages: &[Page],
+    settings: &Decorations,
+    labels: Vec<Option<String>>,
+    check: impl Fn() -> Result<()>,
+) -> Result<Vec<u8>> {
     settings.validate()?;
     if !settings.numbering.enabled && !settings.watermark.enabled {
         return Ok(bytes.to_vec());
     }
     let mut doc = Document::load_mem(bytes)?;
-    let ids: Vec<_> = pages.iter().map(|p| p.id.as_str()).collect();
-    let labels = labels(&ids, &settings.numbering)?;
     let pdf_pages = doc.get_pages();
     anyhow::ensure!(pdf_pages.len() == pages.len(), crate::ui_message!("r088"));
     for ((page_id, page), label) in pdf_pages.values().zip(pages).zip(labels) {

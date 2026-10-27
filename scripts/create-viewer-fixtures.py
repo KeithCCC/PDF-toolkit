@@ -1,0 +1,54 @@
+"""Create synthetic inputs for the isolated Windows UI tests (requires PyMuPDF)."""
+import json
+from pathlib import Path
+import zipfile
+
+import pymupdf as pdf
+
+root = Path(__file__).resolve().parents[1]
+output = root / "output" / "verification" / "viewer"
+output.mkdir(parents=True, exist_ok=True)
+
+doc = pdf.open()
+page = doc.new_page(width=595, height=842)
+page.insert_text((72, 100), "Koharu native text", fontsize=22)
+page.insert_text((72, 160), "Japanese: 日本語の文書", fontname="Noto",
+                 fontfile=str(root / "assets/fonts/NotoSansJP.ttf"), fontsize=18)
+page.draw_rect(pdf.Rect(60, 210, 535, 720), color=(0.2, 0.4, 0.8))
+doc.new_page().insert_text((72, 100), "Second page")
+doc.set_metadata({"title": "Viewer acceptance document"})
+doc.save(output / "日本語 reader input.pdf")
+doc.close()
+
+doc = pdf.open()
+for index in range(100):
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 100), f"Reader page {index + 1}", fontsize=24)
+    if index % 3 == 1:
+        page.set_rotation(90)
+doc.save(output / "100-page-reader.pdf")
+doc.close()
+
+doc = pdf.open()
+pages = []
+for index in range(2):
+    doc.new_page(width=595, height=842).insert_text((72, 100), f"Portable page {index + 1}")
+    pages.append({
+        "id": f"portable-page-{index}", "source": "portable-source",
+        "source_name": "portable.pdf", "source_path": "", "index": index,
+        "width": 595, "height": 842, "rotation": 0, "comments": [],
+        "text_edits": {"replacements": [], "boxes": [{
+            "id": f"portable-box-{index}", "text": "移動した日本語",
+            "x": 50, "y": 150, "width": 350, "height": 100,
+            "style": {"font_family": "MissingOnThisMachine", "font_size": 18,
+                      "bold": False, "italic": False, "underline": False,
+                      "color": "#202020", "alignment": "left"},
+        }]},
+    })
+with zipfile.ZipFile(output / "missing-font.pdftk", "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("manifest.json", json.dumps({"version": 4, "project": {"groups": [{
+        "id": "portable-group", "name": "portable", "pages": pages,
+    }]}}))
+    archive.writestr("sources/portable-source.pdf", doc.tobytes())
+doc.close()
+print(f"Created synthetic viewer inputs in {output}")

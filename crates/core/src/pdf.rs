@@ -8,16 +8,99 @@ use std::{collections::HashMap, io::Cursor, path::Path, sync::OnceLock};
 // pdfium-render serializes individual FFI calls, but error state and multi-call
 // document operations must also stay together across separate Engine instances.
 static PDF_OPERATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>> {
+pub(crate) fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>> {
     PDF_OPERATIONS
         .lock()
         .map_err(|_| anyhow::anyhow!(crate::ui_message!("r128")))
 }
 
 pub struct Engine {
-    pdfium: Pdfium,
+    pub(crate) pdfium: Pdfium,
 }
 impl Engine {
+    pub fn inspect_document(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+    ) -> Result<crate::document::DocumentInfo> {
+        use crate::document::*;
+        let _guard = operation_lock()?;
+        let doc = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        anyhow::ensure!(!doc.pages().is_empty(), "The PDF contains no pages");
+        let parsed = Document::load_mem(bytes)?;
+        let protected = !matches!(
+            doc.permissions().security_handler_revision(),
+            Ok(PdfSecurityHandlerRevision::Unprotected)
+        );
+        let p = doc.permissions();
+        let permission_bits = parsed
+            .trailer
+            .get(b"Encrypt")
+            .ok()
+            .and_then(|v| parsed.dereference(v).ok())
+            .and_then(|(_, o)| o.as_dict().ok())
+            .and_then(|d| d.get(b"P").ok())
+            .and_then(|v| v.as_i64().ok())
+            .map(|v| v as u32);
+        let allowed = |result: std::result::Result<bool, PdfiumError>, bit: u32| {
+            result.unwrap_or_else(|_| permission_bits.is_some_and(|p| p & bit != 0))
+        };
+        let capabilities = DocumentCapabilities {
+            view: true,
+            copy_text: allowed(p.can_extract_text_and_graphics(), 16),
+            assemble: allowed(p.can_assemble_document(), 1024),
+            annotate: allowed(p.can_add_or_modify_text_annotations(), 32),
+            modify_text: allowed(p.can_modify_document_content(), 8),
+        };
+        let pages = doc
+            .pages()
+            .iter()
+            .map(|p| {
+                Ok(DocumentPageInfo {
+                    width: p.width().value,
+                    height: p.height().value,
+                    rotation: p.rotation()?.as_degrees() as i32,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let signed = parsed.objects.values().any(|o| {
+            o.as_dict().is_ok_and(|d| {
+                [b"FT".as_slice(), b"Type".as_slice()]
+                    .iter()
+                    .any(|k| d.get(k).ok().and_then(|o| o.as_name().ok()) == Some(b"Sig"))
+            })
+        });
+        let has_forms = parsed.catalog().is_ok_and(|d| d.has(b"AcroForm"));
+        Ok(DocumentInfo {
+            pages,
+            capabilities,
+            protected,
+            signed,
+            has_forms,
+        })
+    }
+    pub fn render_document_page(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        index: u16,
+        width: i32,
+    ) -> Result<Vec<u8>> {
+        let _guard = operation_lock()?;
+        let doc = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        let page = doc.pages().get(index as i32)?;
+        let image = page
+            .render_with_config(
+                &PdfRenderConfig::new()
+                    .set_target_width(width.clamp(100, 5000))
+                    .set_maximum_height(6000)
+                    .render_annotations(true),
+            )?
+            .as_image();
+        let mut out = Cursor::new(Vec::new());
+        image?.write_to(&mut out, ImageFormat::Png)?;
+        Ok(out.into_inner())
+    }
     pub fn new(path: impl AsRef<Path>) -> Result<Self> {
         static INIT: OnceLock<Result<(), String>> = OnceLock::new();
         INIT.get_or_init(|| {
@@ -48,41 +131,94 @@ impl Engine {
         source: &str,
         check: impl Fn(usize, usize) -> Result<()>,
     ) -> Result<(Vec<u8>, Vec<Page>)> {
+        self.import_inner(bytes, password, source, check, true)
+    }
+    pub fn prepare_editable(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        source: &str,
+    ) -> Result<(Vec<u8>, Vec<Page>)> {
+        self.import_inner(bytes, password, source, |_, _| Ok(()), false)
+    }
+    fn import_inner(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        source: &str,
+        check: impl Fn(usize, usize) -> Result<()>,
+        require_all: bool,
+    ) -> Result<(Vec<u8>, Vec<Page>)> {
         let _operation = operation_lock()?;
         let input = self
             .pdfium
             .load_pdf_from_byte_slice(bytes, password)
             .context(crate::i18n::text("r129"))?;
-        let editable = match input.permissions().can_assemble_document() {
-            Ok(assemble) => assemble && input.permissions().can_add_or_modify_text_annotations()?,
-            Err(PdfiumError::UnknownPdfSecurityHandlerRevision) => {
-                // PDFium has authenticated the password. The wrapper currently only
-                // recognizes revisions 2–4; AES-256 revisions 5–6 retain these bits.
-                let encrypted = Document::load_mem(bytes)?;
-                let encryption = resolve(&encrypted, encrypted.trailer.get(b"Encrypt")?)
-                    .context(crate::i18n::text("r130"))?
-                    .as_dict()?;
-                let revision = encryption.get(b"R")?.as_i64()?;
-                anyhow::ensure!(matches!(revision, 5 | 6), crate::ui_message!("r131"));
-                let permissions = encryption.get(b"P")?.as_i64()? as u32;
-                permissions & 1024 != 0 && permissions & 32 != 0
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let editable = !require_all
+            || match input.permissions().can_assemble_document() {
+                Ok(assemble) => {
+                    assemble && input.permissions().can_add_or_modify_text_annotations()?
+                }
+                Err(PdfiumError::UnknownPdfSecurityHandlerRevision) => {
+                    // PDFium has authenticated the password. The wrapper currently only
+                    // recognizes revisions 2–4; AES-256 revisions 5–6 retain these bits.
+                    let encrypted = Document::load_mem(bytes)?;
+                    let encryption = resolve(&encrypted, encrypted.trailer.get(b"Encrypt")?)
+                        .context(crate::i18n::text("r130"))?
+                        .as_dict()?;
+                    let revision = encryption.get(b"R")?.as_i64()?;
+                    anyhow::ensure!(matches!(revision, 5 | 6), crate::ui_message!("r131"));
+                    let permissions = encryption.get(b"P")?.as_i64()? as u32;
+                    permissions & 1024 != 0 && permissions & 32 != 0
+                }
+                Err(error) => return Err(error.into()),
+            };
         anyhow::ensure!(editable, crate::ui_message!("r132"));
         anyhow::ensure!(!input.pages().is_empty(), crate::ui_message!("r133"));
-        let mut clean = self.pdfium.create_new_pdf()?;
-        for n in 0..input.pages().len() {
-            check(n as usize, input.pages().len() as usize)?;
-            clean.pages_mut().copy_page_from_document(&input, n, n)?;
+        let mut page_copy_fallback = false;
+        let mut parsed = match Document::load_mem_with_options(
+            bytes,
+            lopdf::LoadOptions::with_password(password.unwrap_or("")),
+        ) {
+            Ok(doc) => doc,
+            Err(_error) => {
+                page_copy_fallback = true;
+                // PDFium authenticates legacy security handlers not decoded by lopdf.
+                // Keep viewing/import compatibility; direct in-place protected saves
+                // are gated separately when document preservation is unproven.
+                let mut clean = self.pdfium.create_new_pdf()?;
+                for n in 0..input.pages().len() {
+                    check(n as usize, input.pages().len() as usize)?;
+                    clean.pages_mut().copy_page_from_document(&input, n, n)?;
+                }
+                Document::load_mem(&clean.save_to_bytes()?)?
+            }
+        };
+        if parsed.is_encrypted() && parsed.decrypt(password.unwrap_or("")).is_err() {
+            page_copy_fallback = true;
+            let mut clean = self.pdfium.create_new_pdf()?;
+            for n in 0..input.pages().len() {
+                check(n as usize, input.pages().len() as usize)?;
+                clean.pages_mut().copy_page_from_document(&input, n, n)?;
+            }
+            parsed = Document::load_mem(&clean.save_to_bytes()?)?;
         }
-        let normalized = clean.save_to_bytes()?;
-        let mut parsed = Document::load_mem(&normalized)?;
+        if page_copy_fallback {
+            let root = parsed.trailer.get(b"Root")?.as_reference()?;
+            parsed
+                .get_object_mut(root)?
+                .as_dict_mut()?
+                .set("KoharuPageCopyFallback", true);
+        }
         let page_ids: Vec<_> = parsed.get_pages().values().copied().collect();
+        anyhow::ensure!(
+            page_ids.len() == input.pages().len() as usize,
+            "This PDF can be viewed, but its editable structure could not be preserved"
+        );
         let mut pages = vec![];
         for (i, page_id) in page_ids.iter().enumerate() {
             check(i, page_ids.len())?;
-            let mut page = clean.pages().get(i as i32)?;
+            let mut page = input.pages().get(i as i32)?;
             let rotation = page.rotation()?.as_degrees() as i32;
             page.set_rotation(PdfPageRenderRotation::None);
             let mut comments = vec![];
@@ -116,6 +252,7 @@ impl Engine {
                 height: page.height().value,
                 rotation,
                 comments,
+                text_edits: Default::default(),
             });
         }
         let mut output = vec![];
@@ -125,19 +262,96 @@ impl Engine {
     pub fn export(&self, pages: &[Page], sources: &HashMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         self.export_checked(pages, sources, |_, _| Ok(()))
     }
+    pub fn export_preserving(&self, source: &[u8], pages: &[Page]) -> Result<Vec<u8>> {
+        anyhow::ensure!(!pages.is_empty(), "No pages");
+        let mut working = source.to_vec();
+        for p in pages {
+            if !p.text_edits.boxes.is_empty() || !p.text_edits.replacements.is_empty() {
+                working = self.apply_page_text_edits(&working, p.index, &p.text_edits)?;
+            }
+        }
+        let mut doc = Document::load_mem(&working)?;
+        let original = doc.get_pages();
+        let indices: std::collections::HashSet<_> = pages.iter().map(|p| p.index).collect();
+        anyhow::ensure!(
+            pages.len() == original.len()
+                && indices.len() == pages.len()
+                && pages.iter().all(|p| p.source == pages[0].source),
+            "Use Save As for a merged or split document"
+        );
+        let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
+        let mut kids = vec![];
+        for p in pages {
+            let id = *original
+                .get(&(p.index as u32 + 1))
+                .context("Page missing")?;
+            for key in [b"Resources".as_slice(), b"MediaBox", b"CropBox"] {
+                let mut parent = id;
+                let mut found = None;
+                for _ in 0..100 {
+                    let dict = doc.get_dictionary(parent)?;
+                    if let Ok(v) = dict.get(key) {
+                        found = Some(doc.dereference(v)?.1.clone());
+                        break;
+                    }
+                    if let Ok(next) = dict.get(b"Parent").and_then(Object::as_reference) {
+                        parent = next;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(value) = found {
+                    doc.get_object_mut(id)?.as_dict_mut()?.set(key, value);
+                }
+            }
+            let page = doc.get_object_mut(id)?.as_dict_mut()?;
+            page.set("Parent", root);
+            page.set("Rotate", p.rotation);
+            for comment in &p.comments {
+                add_comment(&mut doc, id, p, comment)?;
+            }
+            kids.push(Object::Reference(id));
+        }
+        doc.objects.insert(
+            root,
+            Object::Dictionary(
+                dictionary! {"Type"=>"Pages","Count"=>pages.len() as i64,"Kids"=>kids},
+            ),
+        );
+        let mut output = vec![];
+        doc.compress();
+        doc.save_to(&mut output)?;
+        Ok(output)
+    }
     pub fn export_checked(
         &self,
         pages: &[Page],
         sources: &HashMap<String, Vec<u8>>,
         check: impl Fn(usize, usize) -> Result<()>,
     ) -> Result<Vec<u8>> {
-        let _operation = operation_lock()?;
+        let mut operation = Some(operation_lock()?);
         anyhow::ensure!(!pages.is_empty(), crate::ui_message!("r134"));
         anyhow::ensure!(pages.len() <= u16::MAX as usize, crate::ui_message!("r135"));
         let mut out = self.pdfium.create_new_pdf()?;
         for (n, p) in pages.iter().enumerate() {
             check(n, pages.len())?;
-            let bytes = sources.get(&p.source).context(crate::i18n::text("r136"))?;
+            let edited = if p.text_edits.boxes.is_empty() && p.text_edits.replacements.is_empty() {
+                None
+            } else {
+                // Keep only this page's edited source alive. Do not clone a large
+                // source once per page and retain every copy until export ends.
+                drop(operation.take());
+                let result = self.apply_page_text_edits(
+                    sources.get(&p.source).context("Missing source")?,
+                    p.index,
+                    &p.text_edits,
+                );
+                operation = Some(operation_lock()?);
+                Some(result?)
+            };
+            let bytes = edited
+                .as_deref()
+                .unwrap_or(sources.get(&p.source).context("Missing source")?);
             let source = self.pdfium.load_pdf_from_byte_slice(bytes, None)?;
             out.pages_mut()
                 .copy_page_from_document(&source, p.index as i32, n as i32)?;
@@ -362,4 +576,13 @@ fn add_comment(doc: &mut Document, page_id: lopdf::ObjectId, p: &Page, c: &Comme
         .as_dict_mut()?
         .set("Annots", anns);
     Ok(())
+}
+
+pub fn was_page_copy_fallback(bytes: &[u8]) -> Result<bool> {
+    Ok(Document::load_mem(bytes)?
+        .catalog()?
+        .get(b"KoharuPageCopyFallback")
+        .ok()
+        .and_then(|v| v.as_bool().ok())
+        .unwrap_or(false))
 }

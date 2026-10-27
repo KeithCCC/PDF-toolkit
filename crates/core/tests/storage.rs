@@ -31,7 +31,7 @@ fn output_settings_migrate_from_v1_and_keep_only_protection_flag() {
         .read_to_string(&mut manifest)
         .unwrap();
     let value: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(value["version"], 3);
+    assert_eq!(value["version"], 4);
     assert!(!manifest.contains("password"));
     assert!(
         storage::load(&path).unwrap().0.groups[0]
@@ -62,6 +62,7 @@ fn project_contains_input_bytes_and_roundtrips() {
                 height: 20.,
                 rotation: 90,
                 comments: vec![],
+                text_edits: Default::default(),
             }],
         }],
     };
@@ -104,4 +105,38 @@ fn cancelled_save_preserves_previous_project_and_corrupt_input_is_rejected() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
     std::fs::write(&path, b"broken archive").unwrap();
     assert!(storage::load(&path).is_err());
+}
+
+#[test]
+fn v4_roundtrips_text_edits_without_credentials() {
+    let engine = pdf_toolkit_core::pdf::Engine::new(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/bin/pdfium.dll"),
+    )
+    .unwrap();
+    let (bytes, mut pages) = engine.import(&engine.sample().unwrap(), None, "s").unwrap();
+    pages[0]
+        .text_edits
+        .boxes
+        .push(pdf_toolkit_core::text::TextBox {
+            id: "new1".into(),
+            text: "保存した文字".into(),
+            x: 50.,
+            y: 150.,
+            width: 300.,
+            height: 80.,
+            style: Default::default(),
+        });
+    let project = Project {
+        groups: vec![Group {
+            id: "g".into(),
+            name: "text".into(),
+            pages,
+            pdf_settings: Default::default(),
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("text.pdftk");
+    storage::save(&path, &project, &HashMap::from([("s".into(), bytes)])).unwrap();
+    let (loaded, _) = storage::load(&path).unwrap();
+    assert_eq!(loaded, project);
 }

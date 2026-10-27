@@ -253,6 +253,7 @@ mod tests {
             .open(&file)
             .unwrap();
         let state = State {
+            activations: Mutex::new(Default::default()),
             inbox: Mutex::new(inbox),
             session: Mutex::new(Session::default()),
             settings: Mutex::new(Default::default()),
@@ -290,6 +291,7 @@ mod tests {
             })
             .unwrap();
         let state = State {
+            activations: Mutex::new(Default::default()),
             inbox: Mutex::new(inbox),
             session: Mutex::new(Session::default()),
             settings: Mutex::new(Default::default()),
