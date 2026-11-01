@@ -1,6 +1,7 @@
 import {f} from './feature-text';
 import {r} from './reader-labels';
 import {retryBusy} from './ipc';
+import {resolveFileChanges,resolveAllFileChanges,type FileResolution} from './file-workflow';
 import {mountViewer} from './viewer';
 import {openTextEditor,type TextEdits} from './text-editor';
 import type {DocumentState,ViewerPosition} from './document';
@@ -15,7 +16,7 @@ import { outputFields, bindOutputFields, readOutputFields, outputSummary, type P
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open, save, confirm } from "@tauri-apps/plugin-dialog";
+import {open as nativeOpen,save as nativeSave,confirm as nativeConfirm,type OpenDialogOptions,type OpenDialogReturn} from "@tauri-apps/plugin-dialog";
 type Comment = {
   id: string;
   text: string;
@@ -38,7 +39,9 @@ type Page = {
   text_edits?: TextEdits;
 };
 type Group = { id: string; name: string; pages: Page[]; pdf_settings: PdfSettings };
+type FileTab={id:string;name:string;dirty:boolean;mode:'view'|'edit';path:string|null};
 type Snapshot = {
+  activeTab:string;tabs:FileTab[];workspaceDirty:boolean;
   project: { groups: Group[] };
   names: Record<string, string>;
   canUndo: boolean;
@@ -53,8 +56,17 @@ let readerNavigation=localStorage.getItem('koharu-reader-navigation')!=='false';
 let focusReading=false;let noticeTimer=0;
 const readerPositions=new Map<string,ViewerPosition>();
 let drainingOpens=false;
+let nativeDialogDepth=0,documentWorkflowDepth=0;
+const droppedFiles:string[]=[];
+async function nativeDialog<T>(fn:()=>Promise<T>):Promise<T>{nativeDialogDepth++;try{return await fn();}finally{nativeDialogDepth--;queueMicrotask(()=>void drainActivations());}}
+function open<T extends OpenDialogOptions>(options?:T):Promise<OpenDialogReturn<T>>{return nativeDialog(()=>nativeOpen(options));}
+const save:typeof nativeSave=(...args)=>nativeDialog(()=>nativeSave(...args));
+const confirm:typeof nativeConfirm=(...args)=>nativeDialog(()=>nativeConfirm(...args));
+async function documentWorkflow<T>(fn:()=>Promise<T>):Promise<T>{documentWorkflowDepth++;try{return await fn();}finally{documentWorkflowDepth--;queueMicrotask(()=>void drainActivations());}}
+
 let pendingTextCommit:(()=>Promise<boolean>)|null=null;
 let state: Snapshot = {
+  activeTab:"",tabs:[],workspaceDirty:false,
   project: { groups: [] },
   names: {},
   canUndo: false,
@@ -120,6 +132,8 @@ function shell() {
   document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('toggle-mode',f('edit'))}${btn('edit-text',f('editText'))}${btn('add-text',f('addText'))}${btn('open-pending',f('pending'))}`);
   document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
   compactToolbar();
+  document.querySelector('header')!.insertAdjacentHTML('afterbegin',`<nav id="document-tabs" class="file-tabs" role="tablist" aria-label="${r('files')}"></nav>`);
+  $('#document-tabs').addEventListener('keydown',event=>{const e=event as KeyboardEvent;if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;const index=state.tabs.findIndex(t=>t.id===state.activeTab);const next=e.key==='Home'?0:e.key==='End'?state.tabs.length-1:(index+(e.key==='ArrowRight'?1:-1)+state.tabs.length)%state.tabs.length;e.preventDefault();const id=state.tabs[next]?.id;if(id)void selectFileTab(id,true);});
   $("#theme").addEventListener("change", async (e) => {
     let t = (e.target as HTMLSelectElement).value;
     const next = {...preferences,theme:t as Preferences['theme']};
@@ -144,6 +158,8 @@ function shell() {
   });
   document.addEventListener('pointerdown',event=>{const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open&&!menu.contains(event.target as Node))menu.open=false;});
   document.addEventListener("keydown", (e) => {
+    if(!documentWorkflowDepth&&!nativeDialogDepth&&!$<HTMLDialogElement>('#dialog').open&&e.ctrlKey&&e.key==='Tab'&&state.tabs.length>1){e.preventDefault();const index=state.tabs.findIndex(t=>t.id===state.activeTab);void selectFileTab(state.tabs[(index+(e.shiftKey?-1:1)+state.tabs.length)%state.tabs.length].id,true);return;}
+    if(!documentWorkflowDepth&&!nativeDialogDepth&&!$<HTMLDialogElement>('#dialog').open&&e.ctrlKey&&e.key.toLowerCase()==='w'&&state.tabs.length){e.preventDefault();void closeFileTab(state.activeTab);return;}
     if(e.key==='Escape'&&!$<HTMLDialogElement>('#dialog').open){
       const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open){menu.open=false;menu.querySelector<HTMLElement>('summary')!.focus();e.preventDefault();return;}
       if(focusReading){setFocusReading(false);e.preventDefault();return;}
@@ -182,6 +198,35 @@ function compactToolbar() {
   $('#reader-theme-label').append(theme);
   const exit=document.createElement('button');exit.id='exit-reading';exit.dataset.action='exit-reading';exit.textContent=r('exit');$('.app-shell').append(exit);
   $<HTMLSelectElement>('#reader-document').onchange=async event=>{const id=(event.target as HTMLSelectElement).value;state=await call<Snapshot>({op:'active_document',groupId:id});activeGroup=id;selected.clear();render();};
+}
+async function selectFileTab(id:string,focus=false) {
+  if(busy||$<HTMLDialogElement>('#dialog').open)return false;
+  try {state=await work(f('loading'),()=>call<Snapshot>({op:'switch_tab',tabId:id}));activeGroup=state.document.active_group;selected.clear();render();if(focus)document.querySelector<HTMLElement>(`.file-tab-select[data-id="${id}"]`)?.focus();return true;}catch(error){toast(String(error),true);return false;}
+}
+async function closeFileTab(id:string) {
+  if(busy||documentWorkflowDepth||nativeDialogDepth||$<HTMLDialogElement>('#dialog').open)return;
+  return documentWorkflow(async()=>{
+    const tab=state.tabs.find(tab=>tab.id===id);if(!tab)return;
+    const previous=state.activeTab;
+    let decision:FileResolution='saved';
+    if(tab.dirty){if(!await selectFileTab(id))return;decision=await resolveUnsaved(id);if(decision==='cancel'){if(previous!==id)await selectFileTab(previous);return;}}
+    try {state=await work(f('loading'),()=>call<Snapshot>({op:'close_tab',tabId:id,discard:decision==='discard'}));activeGroup=state.document.active_group;selected.clear();render();}catch(error){toast(String(error),true);}
+  });
+}
+async function resolveAllFileTabs() {
+ return documentWorkflow(async()=>{
+  try {
+    state=await call<Snapshot>({op:'state'});const previous=state.activeTab;
+    const result=await resolveAllFileChanges(state.tabs.filter(tab=>tab.dirty).map(tab=>tab.id),async id=>{if(!await selectFileTab(id))return 'cancel';return resolveUnsaved(id);},async id=>{state=await call<Snapshot>({op:'close_tab',tabId:id,discard:true});activeGroup=state.document.active_group;render();});
+    if(!result&&previous!==state.activeTab)await selectFileTab(previous);
+    return result;
+  }catch(error){toast(String(error),true);return false;}
+ });
+}
+function renderFileTabs() {
+  const strip=$('#document-tabs');strip.setAttribute('aria-label',r('files'));strip.hidden=!state.tabs.length;
+  strip.innerHTML=state.tabs.map(tab=>`<div class="file-tab ${tab.id===state.activeTab?'active':''}" role="presentation"><button class="file-tab-select" role="tab" data-action="switch-file-tab" data-id="${tab.id}" aria-selected="${tab.id===state.activeTab}" tabindex="${tab.id===state.activeTab?0:-1}" title="${esc(tab.path??tab.name)}">${esc(tab.name)}${tab.dirty?'<span aria-label="'+f('unsaved')+'"> •</span>':''}</button><button class="file-tab-close" data-action="close-file-tab" data-id="${tab.id}" tabindex="${tab.id===state.activeTab?0:-1}" aria-label="${r('closeTab')}: ${esc(tab.name)}" title="${r('closeTab')}">×</button></div>`).join('');
+  strip.querySelector<HTMLElement>('.file-tab.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 function setFocusReading(enabled:boolean) {
   if(enabled&&(state.document.mode!=='view'||!allPages().length))return;
@@ -296,6 +341,7 @@ function render() {
   reader?.dispose();reader=null;
   version++;
   const current = version;
+  renderFileTabs();
   observer?.disconnect();
   selected = new Set([...selected].filter((id) => pageById(id)));
   if (!state.project.groups.some((g) => g.id === activeGroup))
@@ -636,56 +682,57 @@ async function switchMode(mode:'view'|'edit') {
 }
 async function choosePdf() {
   if(busy)return;
-  const path=await open({multiple:false,filters:[{name:'PDF',extensions:['pdf']}]});
-  if(path)await openPdf(path as string);
+  const paths=await open({multiple:true,filters:[{name:'PDF',extensions:['pdf']}]});
+  if(paths)for(const path of Array.isArray(paths)?paths:[paths])await openPdf(path);
 }
 async function openPdf(path:string) {
-  if(!await resolveUnsaved())return false;
   let password:string|undefined;
   for(let attempt=0;attempt<2;attempt++) {
-    try {state=await work(f('loading'),()=>call<Snapshot>({op:'open_document',path,password,discard:true}));cache.clear();selected.clear();activeGroup='';render();toast(path);return true;}
+    try {state=await work(f('loading'),()=>call<Snapshot>({op:'open_document',path,password,discard:true}));cache.clear();selected.clear();activeGroup=state.document.active_group;render();toast(path);return true;}
     catch(error){if(attempt===1){toast(String(error),true);return false;}const input=await askText(f('open'),`${String(error)}\n${f('password')}`,'',true);if(input===null)return false;password=input;}
   }
   return false;
 }
-async function savePdf(saveAs=false,groupId=activeGroup):Promise<boolean> {
+async function savePdf(saveAs=false,groupId=activeGroup,tabId=state.activeTab):Promise<boolean>{return documentWorkflow(()=>savePdfImpl(saveAs,groupId,tabId));}
+async function savePdfImpl(saveAs:boolean,groupId:string,tabId:string):Promise<boolean> {
   if(busy || !groupId)return false;
   try {
-    let result=await work(f('saving'),()=>call<any>({op:'prepare_document_save',groupId,saveAs}));
-    if(result.needsPassword){const password=await askText(f('save'),f('password'),'',true);if(password===null)return false;result=await work(f('saving'),()=>call<any>({op:'prepare_document_save',groupId,saveAs,password}));}
-    if(result.requiresAdvanced){toast(result.message,true);await exportDialog([groupId]);return false;}
+    let result=await work(f('saving'),()=>call<any>({op:'prepare_document_save',groupId,saveAs,tabId}));
+    if(result.needsPassword){const password=await askText(f('save'),f('password'),'',true);if(password===null)return false;result=await work(f('saving'),()=>call<any>({op:'prepare_document_save',groupId,saveAs,tabId,password}));}
+    if(result.requiresAdvanced){if(state.activeTab!==tabId&&!await selectFileTab(tabId))return false;toast(result.message,true);await exportDialog([groupId]);return false;}
     if(result.unchanged){toast(f('saved'));return true;}
     let path:string|null=null;
     if(result.needsPath){path=await save({defaultPath:result.destination??result.defaultName,filters:[{name:'PDF',extensions:['pdf']}]});if(!path)return false;}
     let acknowledgeUnmet=false;
     if(result.report?.met_target===false){acknowledgeUnmet=await confirm(`${f('target')}\n${(result.report.final_bytes/1_000_000).toFixed(3)} MB`,{title:f('save'),kind:'warning'});if(!acknowledgeUnmet)return false;}
-    const saved=await work(f('saving'),()=>call<{snapshot:Snapshot;path:string}>({op:'commit_document_save',token:result.token,...(path?{path,overwrite:true}:{}),acknowledgeUnmet}));
+    const saved=await work(f('saving'),()=>call<{snapshot:Snapshot;path:string}>({op:'commit_document_save',token:result.token,tabId:result.tabId,...(path?{path,overwrite:true}:{}),acknowledgeUnmet}));
     state=saved.snapshot;render();toast(`${f('saved')} ${saved.path}`);return true;
   }catch(error){toast(String(error),true);return false;}
 }
-async function saveWorkspace(saveAs=false) {
-  const path=(!saveAs&&state.document.project_path)||await save({defaultPath:state.document.project_path??t('ui087'),filters:[{name:t('ui088'),extensions:['pdftk']}]});
+async function saveWorkspace(saveAs=false,tabId=state.activeTab){return documentWorkflow(()=>saveWorkspaceImpl(saveAs,tabId));}
+async function saveWorkspaceImpl(saveAs:boolean,tabId:string) {
+  const target=(await call<{fileState:Snapshot}>({op:'tab_state',tabId})).fileState;
+  const path=(!saveAs&&target.document.project_path)||await save({defaultPath:target.document.project_path??t('ui087'),filters:[{name:t('ui088'),extensions:['pdftk']}]});
   if(!path)return false;
-  try{state=await work(t('ui089'),()=>call<Snapshot>({op:'save_project',path}));render();toast(t('ui090'));return true;}catch(error){toast(String(error),true);return false;}
+  try{state=await work(t('ui089'),()=>call<Snapshot>({op:'save_project',path,tabId}));render();toast(t('ui090'));return true;}catch(error){toast(String(error),true);return false;}
 }
-async function resolveUnsaved():Promise<boolean> {
-  if(!state.dirty)return true;
-  const choice=await new Promise<'save'|'discard'|'cancel'>(resolve=>{
-    const groups=state.project.groups.filter(g=>state.dirtyGroups.includes(g.id));
-    const d=dialog(f('unsaved'),`<p>${f('unsavedNote')}</p><ul>${groups.map(g=>`<li>${esc(g.name)}</li>`).join('')}${state.projectDirty?`<li>${f('project')}</li>`:''}</ul><div class="dialog-actions"><button id="unsaved-cancel">${f('cancel')}</button><button id="unsaved-discard">${f('discard')}</button><button id="unsaved-save" class="primary">${f('saveAll')}</button></div>`);
-    let settled=false;const finish=(answer:'save'|'discard'|'cancel')=>{if(settled)return;settled=true;closeDialog();resolve(answer);};
+async function resolveUnsaved(tabId=state.activeTab):Promise<FileResolution> {
+ return documentWorkflow(()=>resolveFileChanges<Snapshot>(tabId,{
+  read:async id=>(await call<{fileState:Snapshot}>({op:'tab_state',tabId:id})).fileState,
+  ask:async target=>new Promise<'save'|'discard'|'cancel'>(resolve=>{
+    const groups=target.project.groups.filter(g=>target.dirtyGroups.includes(g.id));
+    const d=dialog(f('unsaved'),`<p>${f('unsavedNote')}</p><ul>${groups.map(g=>`<li>${esc(g.name)}</li>`).join('')}${target.projectDirty?`<li>${f('project')}</li>`:''}</ul><div class="dialog-actions"><button id="unsaved-cancel">${f('cancel')}</button><button id="unsaved-discard">${f('discard')}</button><button id="unsaved-save" class="primary">${f('saveAll')}</button></div>`);
+    let settled=false;const finish=(choice:'save'|'discard'|'cancel')=>{if(settled)return;settled=true;closeDialog();resolve(choice);};
     $('#unsaved-save').onclick=()=>finish('save');$('#unsaved-discard').onclick=()=>finish('discard');$('#unsaved-cancel').onclick=()=>finish('cancel');d.addEventListener('close',()=>finish('cancel'),{once:true});
-  });
-  if(choice==='cancel')return false;if(choice==='discard')return true;
-  for(const gid of [...state.dirtyGroups]){if(!await savePdf(false,gid))return false;}
-  if(state.projectDirty&&!await saveWorkspace())return false;
-  return !state.dirty;
+  }),
+  savePdf:(id,gid)=>savePdf(false,gid,id),saveProject:id=>saveWorkspace(false,id)
+ }));
 }
 async function drainActivations() {
-  if(drainingOpens||busy||$<HTMLDialogElement>('#dialog').open)return;
+  if(drainingOpens||busy||nativeDialogDepth||documentWorkflowDepth||$<HTMLDialogElement>('#dialog').open)return;
   drainingOpens=true;
   try {
-    for(;;){const queue=await call<{requests:{id:number;paths:string[]}[];errors:string[]}>({op:'pending_activations'});
+    for(;;){while(droppedFiles.length){if(!await openPdf(droppedFiles.shift()!))break;}const queue=await call<{requests:{id:number;paths:string[]}[];errors:string[]}>({op:'pending_activations'});
       if(queue.errors.length)toast(queue.errors.at(-1)!,true);
       const button=$<HTMLButtonElement>('[data-action="open-pending"]');button.hidden=!queue.requests.length;
       const request=queue.requests[0];if(!request)break;
@@ -1018,6 +1065,7 @@ async function officeImport() {
   };
 }
 async function action(name: string, el: HTMLElement) {
+  if((documentWorkflowDepth||nativeDialogDepth)&&!['cancel','close-dialog'].includes(name))return;
   if(name==='settings') {
     if(busy)return;
     if(isTauri()) await initializeSettings(call,true);
@@ -1051,6 +1099,8 @@ async function action(name: string, el: HTMLElement) {
   }
   if (busy) return;
   switch (name) {
+    case 'switch-file-tab':await selectFileTab(el.dataset.id!);break;
+    case 'close-file-tab':await closeFileTab(el.dataset.id!);break;
     case 'reader-nav':readerNavigation=!readerNavigation;localStorage.setItem('koharu-reader-navigation',String(readerNavigation));reader?.setNavigationVisible(readerNavigation);$('#toggle-reader-nav').setAttribute('aria-expanded',String(readerNavigation));break;
     case 'focus-reading':setFocusReading(true);break;
     case 'exit-reading':setFocusReading(false);break;
@@ -1178,7 +1228,6 @@ async function action(name: string, el: HTMLElement) {
     }
     case "save-project": {await saveWorkspace(true);break;}
     case "open-project": {
-      if(!await resolveUnsaved())return;
       const path = await open({
         multiple: false,
         filters: [{ name: t("ui088"), extensions: ["pdftk"] }],
@@ -1231,18 +1280,16 @@ if (isTauri()) {
     toast(t("ui096", { p0: e.payload }), true),
   );
   await getCurrentWindow().onDragDropEvent((e) => {
-    if (e.payload.type === "drop" && !busy) {
-      if(state.document.mode==='view' && e.payload.paths.length===1)void openPdf(e.payload.paths[0]);else void importPaths(e.payload.paths);
-    }
+    if(e.payload.type==='drop'){droppedFiles.push(...e.payload.paths);void drainActivations();}
   });
   await getCurrentWindow().onCloseRequested(async (e) => {
-    if (busy) {
+    if (busy||documentWorkflowDepth||nativeDialogDepth) {
       e.preventDefault();
       toast(t("ui097"), true);
       return;
     }
-    if(pendingTextCommit){e.preventDefault();if(!await pendingTextCommit())return;closeDialog();if(await resolveUnsaved())await getCurrentWindow().destroy();return;}
-    if (state.dirty) {e.preventDefault();if(await resolveUnsaved())await getCurrentWindow().destroy();}
+    if(pendingTextCommit){e.preventDefault();if(!await pendingTextCommit())return;closeDialog();if(await resolveAllFileTabs())await getCurrentWindow().destroy();return;}
+    if (state.workspaceDirty) {e.preventDefault();if(await resolveAllFileTabs())await getCurrentWindow().destroy();}
 
   });
   try {

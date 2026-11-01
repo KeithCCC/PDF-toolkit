@@ -25,10 +25,11 @@ mod documents;
 mod merge_queue;
 mod save;
 mod settings;
+mod tabs;
 #[path = "../../shared/windows_context.rs"]
 mod windows_context;
 #[derive(Default)]
-struct Session {
+pub(crate) struct Session {
     document: pdf_toolkit_core::document::DocumentState,
     document_info: Option<pdf_toolkit_core::document::DocumentInfo>,
     edit_initialized: bool,
@@ -38,6 +39,9 @@ struct Session {
     save_passwords: HashMap<String, String>,
     single_save: Option<save::PendingSave>,
     recovery_owned: bool,
+    recovery_path: Option<PathBuf>,
+    opened_file: Option<PathBuf>,
+    empty_recovered: bool,
     project: Project,
     sources: HashMap<String, Vec<u8>>,
     names: HashMap<String, String>,
@@ -56,7 +60,7 @@ struct Session {
 struct State {
     activations: Mutex<activation::ActivationQueue>,
     inbox: Mutex<merge_queue::Inbox>,
-    session: Mutex<Session>,
+    session: Mutex<tabs::Tabs>,
     cancel: AtomicBool,
     busy: AtomicBool,
     dll: PathBuf,
@@ -67,13 +71,19 @@ struct State {
 fn save_recovery(state: &State, session: &mut Session) -> Option<String> {
     match state.settings.lock() {
         Ok(settings) if settings.autosave => {
-            let result = storage::save_with_document(
-                &state.recovery,
-                &session.project,
-                &session.sources,
-                Some(&session.document),
-                || Ok(()),
-            );
+            let path = session.recovery_path.as_deref().unwrap_or(&state.recovery);
+            let result = (|| {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                storage::save_with_document(
+                    path,
+                    &session.project,
+                    &session.sources,
+                    Some(&session.document),
+                    || Ok(()),
+                )
+            })();
             if result.is_ok() {
                 session.recovery_owned = true;
             }
@@ -87,13 +97,12 @@ fn update_recovery_after_save(state: &State, s: &mut Session) {
     if !s.recovery_owned {
         return;
     }
-    if s.document.has_unsaved(&s.project) {
+    if session_has_unsaved(s) {
         s.recovery_error = save_recovery(state, s);
     } else {
-        s.recovery_error = if state.recovery.exists() {
-            std::fs::remove_file(&state.recovery)
-                .err()
-                .map(|e| e.to_string())
+        let path = s.recovery_path.as_deref().unwrap_or(&state.recovery);
+        s.recovery_error = if path.exists() {
+            std::fs::remove_file(path).err().map(|e| e.to_string())
         } else {
             None
         };
@@ -121,7 +130,7 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 fn snapshot(s: &Session) -> Value {
-    json!({"project":s.project,"names":s.names,"canUndo":!s.undo.is_empty(),"canRedo":!s.redo.is_empty(),"dirty":s.document.has_unsaved(&s.project),"recoveryError":s.recovery_error,"document":s.document,"dirtyGroups":s.project.groups.iter().filter(|g|!g.pages.is_empty() && s.document.is_dirty(g)).map(|g|g.id.clone()).collect::<Vec<_>>(),"projectDirty":s.document.project_dirty(&s.project),"protected":s.protected,"signed":s.signed})
+    json!({"project":s.project,"names":s.names,"canUndo":!s.undo.is_empty(),"canRedo":!s.redo.is_empty(),"dirty":session_has_unsaved(s),"recoveryError":s.recovery_error,"document":s.document,"dirtyGroups":s.project.groups.iter().filter(|g|!g.pages.is_empty() && s.document.is_dirty(g)).map(|g|g.id.clone()).collect::<Vec<_>>(),"projectDirty":s.document.project_dirty(&s.project)||empty_project_needs_save(s),"protected":s.protected,"signed":s.signed})
 }
 fn checkpoint(s: &mut Session, old: Project) {
     s.undo.push(old);
@@ -276,7 +285,142 @@ fn import_bytes(
     });
     Ok(())
 }
+fn save_workspace_file(
+    s: &mut Session,
+    e: &Engine,
+    path: &std::path::Path,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
+    anyhow::ensure!(
+        path.extension().is_some_and(|ext| ext == "pdftk"),
+        pdf_toolkit_core::ui_message!("r022")
+    );
+    documents::prepare_project(s, e)?;
+    let mut document = s.document.clone();
+    document.mark_project_saved(&s.project, path.into())?;
+    storage::save_with_document(path, &s.project, &s.sources, Some(&document), check)?;
+    s.document = document;
+    s.dirty = false;
+    s.empty_recovered = false;
+    Ok(())
+}
+fn empty_project_needs_save(s: &Session) -> bool {
+    s.empty_recovered
+        || (s.project.groups.is_empty() && !s.undo.is_empty() && s.document.project_path.is_none())
+}
+fn session_has_unsaved(s: &Session) -> bool {
+    s.document.has_unsaved(&s.project) || empty_project_needs_save(s)
+}
 fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
+    let op = field(&v, "op")?;
+    let mut result = match op {
+        "open_document" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            let e = Engine::new(&state.dll)?;
+            bank.open_pdf(
+                &e,
+                std::path::Path::new(field(&v, "path")?),
+                v["password"].as_str(),
+                &state.recovery,
+            )?;
+            bank.snapshot()
+        }
+        "open_project" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            bank.open_workspace(std::path::Path::new(field(&v, "path")?), &state.recovery)?;
+            bank.snapshot()
+        }
+        "switch_tab" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            bank.switch(field(&v, "tabId")?)?;
+            bank.snapshot()
+        }
+        "close_tab" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            bank.close(field(&v, "tabId")?, v["discard"] == true)?;
+            bank.snapshot()
+        }
+        "recover" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            bank.recover(&state.recovery)?;
+            bank.snapshot()
+        }
+        "prepare_document_save" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            let id = v["tabId"].as_str().unwrap_or(&bank.active_id).to_string();
+            let e = Engine::new(&state.dll)?;
+            let mut result = save::prepare_cancellable(bank.session_mut(&id)?, &e, &v, || {
+                anyhow::ensure!(!state.cancel.load(Ordering::Relaxed), "Cancelled");
+                Ok(())
+            })?;
+            result["tabId"] = json!(id);
+            result
+        }
+        "save_project" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            let id = v["tabId"].as_str().unwrap_or(&bank.active_id).to_string();
+            let e = Engine::new(&state.dll)?;
+            let session = bank.session_mut(&id)?;
+            save_workspace_file(session, &e, &PathBuf::from(field(&v, "path")?), || {
+                anyhow::ensure!(!state.cancel.load(Ordering::Relaxed), "Cancelled");
+                Ok(())
+            })?;
+            update_recovery_after_save(state, session);
+            bank.snapshot()
+        }
+        "tab_state" => {
+            let bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            json!({"fileState":snapshot(bank.session(field(&v,"tabId")?).context("The file tab is no longer open")?)})
+        }
+        "commit_document_save" => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            let id = v["tabId"].as_str().unwrap_or(&bank.active_id).to_string();
+            let e = Engine::new(&state.dll)?;
+            let session = bank.session_mut(&id)?;
+            let result = save::commit_cancellable(session, &e, &v, || {
+                anyhow::ensure!(!state.cancel.load(Ordering::Relaxed), "Cancelled");
+                Ok(())
+            })?;
+            update_recovery_after_save(state, session);
+            json!({"snapshot":bank.snapshot(),"path":result["path"]})
+        }
+        _ => execute_active(state, app, v.clone())?,
+    };
+    let bank = state
+        .session
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+    bank.decorate(&mut result);
+    Ok(result)
+}
+fn execute_active(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
     let op = field(&v, "op")?;
     let mut s = state
         .session
@@ -323,7 +467,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             "channel":windows_context::CHANNEL,
             "osLocale":if windows_context::os_japanese(){"ja-JP"}else{"en-US"},
             "recoveryPath":state.recovery,
-            "recoveryBytes":std::fs::metadata(&state.recovery).map(|m|m.len()).unwrap_or(0)
+            "recoveryBytes":tabs::recovery_paths(&state.recovery)?.iter().filter_map(|p|std::fs::metadata(p).ok()).map(|m|m.len()).sum::<u64>()
         }));
     }
     if op == "licenses" {
@@ -365,29 +509,19 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             .settings
             .lock()
             .map_err(|_| anyhow::anyhow!("Settings unavailable"))?;
-        let write_snapshot =
-            next.autosave && !current.autosave && s.document.has_unsaved(&s.project);
+        let write_snapshot = next.autosave && !current.autosave && s.has_unsaved();
         settings::update(
             &state.recovery.with_file_name("settings.json"),
             &mut current,
             next,
             || {
                 if write_snapshot {
-                    storage::save_with_document(
-                        &state.recovery,
-                        &s.project,
-                        &s.sources,
-                        Some(&s.document),
-                        || Ok(()),
-                    )
+                    s.save_dirty_recoveries(&state.recovery)
                 } else {
                     Ok(())
                 }
             },
         )?;
-        if write_snapshot {
-            s.recovery_owned = true;
-        }
         if current.autosave {
             s.recovery_error = None;
         }
@@ -408,12 +542,8 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         };
         settings::save(&state.recovery.with_file_name("settings.json"), &next)?;
         *current = next;
-        match std::fs::remove_file(&state.recovery) {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-        s.recovery_error = None;
+        tabs::clear_recovery(&state.recovery)?;
+        s.clear_recovery_flags();
         return Ok(Value::Null);
     }
     if op == "detect" {
@@ -422,7 +552,7 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         )?)?);
     }
     if op == "recovery_exists" {
-        return Ok(json!(state.recovery.exists()));
+        return Ok(json!(!tabs::recovery_paths(&state.recovery)?.is_empty()));
     }
     if op == "discard_export" {
         clear_output(&mut s);
@@ -431,14 +561,6 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
     let e = Engine::new(&state.dll)?;
     if let Some(result) = documents::handle(&mut s, &e, &v)? {
         return Ok(result);
-    }
-    if op == "prepare_document_save" {
-        return save::prepare_cancellable(&mut s, &e, &v, check);
-    }
-    if op == "commit_document_save" {
-        let result = save::commit_cancellable(&mut s, &e, &v, check)?;
-        update_recovery_after_save(state, &mut s);
-        return Ok(json!({"snapshot":snapshot(&s),"path":result["path"]}));
     }
     if op == "merge_inspect" {
         return merge_queue::inspect(state, &e, &v);
@@ -694,25 +816,9 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         clear_output(&mut s);
         return Ok(json!(written));
     }
-    if op == "save_project" {
-        let path = PathBuf::from(field(&v, "path")?);
-        anyhow::ensure!(
-            path.extension().is_some_and(|x| x == "pdftk"),
-            pdf_toolkit_core::ui_message!("r022")
-        );
-        documents::prepare_project(&mut s, &e)?;
-        let mut document = s.document.clone();
-        document.mark_project_saved(&s.project, path.clone())?;
-        storage::save_with_document(&path, &s.project, &s.sources, Some(&document), check)?;
-        s.document = document;
-        s.dirty = false;
-        update_recovery_after_save(state, &mut s);
-        return Ok(snapshot(&s));
-    }
     if op == "discard_recovery" {
-        if state.recovery.exists() {
-            std::fs::remove_file(&state.recovery)?;
-        }
+        tabs::clear_recovery(&state.recovery)?;
+        s.clear_recovery_flags();
         return Ok(Value::Null);
     }
     let before = s.project.clone();
@@ -827,51 +933,6 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 }
             }
             s.inputs.push(path);
-        }
-        "open_project" | "recover" => {
-            let path = if op == "recover" {
-                state.recovery.clone()
-            } else {
-                PathBuf::from(field(&v, "path")?)
-            };
-            let (p, sources, mut document) = storage::load_with_document(&path)?;
-            document.mode = pdf_toolkit_core::document::DocumentMode::Edit;
-            if op == "open_project" {
-                document.mark_project_saved(&p, path.clone())?;
-            }
-            s.document = document;
-            s.edit_initialized = true;
-            s.protected = s.document.outputs.values().any(|o| o.protected_original);
-            s.signed = s.document.outputs.values().any(|o| o.signed_original);
-            s.recovery_owned = op == "recover";
-            s.document_info = None;
-            s.passwords.clear();
-            s.save_passwords.clear();
-            s.project = p;
-            s.sources = sources;
-            s.names = s
-                .project
-                .groups
-                .iter()
-                .flat_map(|g| {
-                    g.pages
-                        .iter()
-                        .map(|p| (p.source.clone(), p.source_name.clone()))
-                })
-                .collect();
-            s.inputs = s
-                .project
-                .groups
-                .iter()
-                .flat_map(|g| g.pages.iter().map(|p| p.source_path.clone()))
-                .filter(|s| !s.is_empty())
-                .collect();
-            s.pending.clear();
-            s.pending_import = None;
-            s.undo.clear();
-            s.redo.clear();
-            s.dirty = op == "recover";
-            return Ok(snapshot(&s));
         }
         "rotate" => model::rotate(
             &mut s.project,
@@ -1157,7 +1218,7 @@ fn main() {
             let state = Arc::new(State {
                 activations:Mutex::new(Default::default()),
                 inbox: Mutex::new(Default::default()),
-                session: Mutex::new(Session::default()),
+                session: Mutex::new(tabs::Tabs::new(data.join("recovery.pdftk"))),
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
                 dll,

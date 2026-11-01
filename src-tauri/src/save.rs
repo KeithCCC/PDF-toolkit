@@ -257,6 +257,7 @@ pub fn commit_cancellable(
     };
     let _ = e;
     s.document.mark_saved(&group, Some(target.clone()))?;
+    s.opened_file = Some(target.canonical_path.clone());
     s.single_save = None;
     if let Some(output) = s.document.outputs.get_mut(&group.id) {
         output.signed_original = preserves_signature;

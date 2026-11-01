@@ -255,7 +255,7 @@ mod tests {
         let state = State {
             activations: Mutex::new(Default::default()),
             inbox: Mutex::new(inbox),
-            session: Mutex::new(Session::default()),
+            session: Mutex::new(crate::tabs::Tabs::default()),
             settings: Mutex::new(Default::default()),
             settings_error: None,
             busy: AtomicBool::new(false),
@@ -293,7 +293,7 @@ mod tests {
         let state = State {
             activations: Mutex::new(Default::default()),
             inbox: Mutex::new(inbox),
-            session: Mutex::new(Session::default()),
+            session: Mutex::new(crate::tabs::Tabs::default()),
             settings: Mutex::new(Default::default()),
             settings_error: None,
             busy: AtomicBool::new(false),

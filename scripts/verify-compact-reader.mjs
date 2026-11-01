@@ -18,16 +18,16 @@ const anchor=()=>evaluate(`(()=>{const s=document.querySelector('.reader-scroll'
 try {
  assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.reader.verification');
  assert.equal((await run({op:'settings'})).channel,'reader-test');
- await run({op:'discard_recovery'});await run({op:'open_document',path:path.join(output,'100-page-reader.pdf'),discard:true});await send('Page.reload');
- await wait("document.querySelectorAll('.reader-paper').length===100 && document.querySelector('.reader-paper img')?.naturalWidth>0");
+ for(const tab of (await run({op:'state'})).tabs??[])await run({op:'close_tab',tabId:tab.id,discard:true});await run({op:'discard_recovery'});await run({op:'open_document',path:path.join(output,'100-page-reader.pdf'),discard:true});await evaluate('window.__compactReloadMarker=true');await send('Page.reload');
+ await wait("window.__compactReloadMarker!==true && document.querySelectorAll('.reader-paper').length===100 && document.querySelector('.reader-paper img')?.naturalWidth>0");
  await send('Emulation.setDeviceMetricsOverride',{width:1000,height:750,deviceScaleFactor:1,mobile:false});
  await evaluate('new Promise(requestAnimationFrame)');
  const chrome=await evaluate("(()=>{const a=document.querySelector('.app-shell').getBoundingClientRect(),s=document.querySelector('.reader-scroll').getBoundingClientRect();return {top:s.top-a.top,sidebar:document.querySelector('#sidebar').getBoundingClientRect().width,footer:document.querySelector('footer').getBoundingClientRect().height}})()");
- assert.ok(chrome.top<=52,JSON.stringify(chrome));assert.equal(chrome.sidebar,0);assert.equal(chrome.footer,0);
+ assert.ok(chrome.top<=84,JSON.stringify(chrome));assert.equal(chrome.sidebar,0);assert.equal(chrome.footer,0);
  if(await evaluate("document.querySelector('#toggle-reader-nav').getAttribute('aria-expanded')==='false'"))await click('#toggle-reader-nav');
  assert.ok(await evaluate("document.querySelector('.reader-thumbnails').getBoundingClientRect().width<=48"));
  await click('#toggle-reader-nav');assert.equal(await evaluate("document.querySelector('.reader-thumbnails').getBoundingClientRect().width"),0);
- await send('Page.reload');await wait("document.querySelectorAll('.reader-paper').length===100");assert.equal(await evaluate("document.querySelector('#toggle-reader-nav').getAttribute('aria-expanded')"),'false');
+ await evaluate('window.__compactReloadMarker=true');await send('Page.reload');await wait("window.__compactReloadMarker!==true && document.querySelectorAll('.reader-paper').length===100");assert.equal(await evaluate("document.querySelector('#toggle-reader-nav').getAttribute('aria-expanded')"),'false');
  await evaluate("document.querySelector('#reader-page').value='30';document.querySelector('#reader-page').dispatchEvent(new Event('change'))");await wait("Number(document.querySelector('#reader-page').value)===30 && document.querySelector('[data-reader-page=\"29\"] img')?.naturalWidth>0");
  const before=await anchor();const zoomBefore=Number(await evaluate("document.querySelector('#reader-zoom').value"));
  await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:before.x,y:before.y,deltaX:0,deltaY:-120,modifiers:2});

@@ -329,6 +329,58 @@ pub fn after_change(s: &mut Session, before: &Project, op: &str) {
     }
     s.edit_initialized = true;
 }
+/// Restore a normalized working project without persisting any passwords.
+pub fn load_workspace(path: &Path, recovered: bool) -> Result<Session> {
+    let (project, sources, mut document) = storage::load_with_document(path)?;
+    document.mode = DocumentMode::Edit;
+    if !recovered {
+        document.mark_project_saved(&project, path.into())?;
+    }
+    let protected = document.outputs.values().any(|o| o.protected_original);
+    let signed = document.outputs.values().any(|o| o.signed_original);
+    let names = project
+        .groups
+        .iter()
+        .flat_map(|g| {
+            g.pages
+                .iter()
+                .map(|p| (p.source.clone(), p.source_name.clone()))
+        })
+        .collect();
+    let inputs = project
+        .groups
+        .iter()
+        .flat_map(|g| g.pages.iter().map(|p| p.source_path.clone()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let opened_file = document
+        .project_path
+        .clone()
+        .or_else(|| {
+            document
+                .outputs
+                .values()
+                .find_map(|o| o.destination.as_ref().map(|b| b.canonical_path.clone()))
+        })
+        .or_else(|| Some(path.into()));
+    let empty_recovered = recovered && project.groups.is_empty();
+    Ok(Session {
+        opened_file,
+        empty_recovered,
+        document,
+        project,
+        sources,
+        names,
+        inputs,
+        protected,
+        signed,
+        edit_initialized: true,
+        recovery_owned: recovered,
+        dirty: recovered,
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
