@@ -16,6 +16,7 @@ pub fn data_path(local: &Path, family: Option<&str>, channel: &str) -> PathBuf {
         None => local.join(match channel {
             "msix-test" => "KoharuPDF.Verification",
             "viewer-test" => "KoharuPDF.ViewerVerification",
+            "reader-test" => "KoharuPDF.ReaderVerification",
             "viewer-nsis-test" => "KoharuPDF.ViewerNsisVerification",
             "msix-store" => "KoharuPDF.Store",
             _ => "lab.dailyai.pdf-toolkit",
@@ -78,6 +79,14 @@ mod tests {
     #[test]
     fn channels_and_packages_are_isolated() {
         let local = Path::new("C:/Local");
+        assert_ne!(
+            data_path(local, None, "reader-test"),
+            data_path(local, None, "viewer-test")
+        );
+        assert_ne!(
+            data_path(local, None, "reader-test"),
+            data_path(local, None, "desktop")
+        );
         assert_ne!(
             data_path(local, None, "desktop"),
             data_path(local, None, "msix-test")

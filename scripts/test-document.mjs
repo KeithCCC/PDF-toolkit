@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pageDimensions,fitScale,pagePoint,currentPageIndex,wheelZoom,zoomScrollOffset} from '../src/document.ts';
+import {pageDimensions,fitScale,pagePoint,currentPageIndex,wheelZoom,zoomScrollOffset,resolveAnchorIndex} from '../src/document.ts';
 test('rotated reader pages fit the available width',()=>{
  assert.deepEqual(pageDimensions(595,842,90),{width:842,height:595});
  assert.equal(fitScale({width:600,height:800},{width:648,height:448},'width'),1);
@@ -31,4 +31,10 @@ test('zoom keeps the pointed page fraction at the same viewport position',()=>{
  assert.equal(offset,50);
  assert.equal((pointer-pageTop)/800,(pointer-viewport+offset)/1200);
  assert.equal(zoomScrollOffset(0,.25,400,.5,500),-150);
+});
+test('reading anchors follow page identity and fall back safely after deletion',()=>{
+ assert.equal(resolveAnchorIndex({index:2,pageId:'c'},[{id:'b'},{id:'c'}]),1);
+ assert.equal(resolveAnchorIndex({index:99,pageId:'deleted'},[{id:'a'},{id:'b'}]),1);
+ assert.equal(resolveAnchorIndex({index:NaN},[{id:'a'}]),0);
+ assert.equal(resolveAnchorIndex({index:4},[]),-1);
 });

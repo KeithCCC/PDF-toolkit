@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
-const output=path.resolve('output/verification/viewer');
-const tabs=await(await fetch('http://127.0.0.1:9225/json/list')).json();
+const suite=process.env.KOHARU_TEST_SUITE==='reader'?'reader':'viewer';
+const output=path.resolve('output/verification/'+suite);
+const tabs=await(await fetch(`http://127.0.0.1:${suite==='reader'?9235:9225}/json/list`)).json();
 const ws=new WebSocket(tabs.find(p=>p.type==='page').webSocketDebuggerUrl);
 await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
 let id=0;const pending=new Map();
@@ -13,7 +14,7 @@ const send=(method,params={})=>new Promise((resolve,reject)=>{const next=++id;pe
 const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
 const wait=async expression=>{for(let i=0;i<200;i++){if(await evaluate(expression))return;await new Promise(r=>setTimeout(r,100));}throw Error('Timeout '+expression);};
 try {
- assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.viewer.verification');
+ assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),`lab.dailyai.pdf-toolkit.${suite}.verification`);
  let state;for(let i=0;i<100;i++){state=await evaluate("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).catch(()=>null)");if(state)break;await new Promise(r=>setTimeout(r,100));}assert.equal(state.dirty,false);
  await new Promise((resolve,reject)=>execFile(path.join(output,'app/pdf-toolkit.exe'),[path.join(output,'100-page-reader.pdf')],{windowsHide:true},error=>error?reject(error):resolve()));
  await wait("document.querySelectorAll('.reader-paper').length===100 && document.querySelector('.reader-paper img')?.complete");

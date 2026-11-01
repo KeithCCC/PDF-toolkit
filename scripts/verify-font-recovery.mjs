@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
-const output=path.resolve('output/verification/viewer');
-const tabs=await(await fetch('http://127.0.0.1:9225/json/list')).json();
+const suite=process.env.KOHARU_TEST_SUITE==='reader'?'reader':'viewer';
+const output=path.resolve('output/verification/'+suite);
+const tabs=await(await fetch(`http://127.0.0.1:${suite==='reader'?9235:9225}/json/list`)).json();
 const ws=new WebSocket(tabs.find(p=>p.type==='page').webSocketDebuggerUrl);
 await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
 let id=0;const pending=new Map();
@@ -15,7 +16,7 @@ const wait=async expression=>{for(let i=0;i<200;i++){if(await evaluate(expressio
 const stateSnapshot=async()=>{for(let i=0;i<100;i++){const s=await evaluate("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).catch(()=>null)");if(s)return s;await new Promise(r=>setTimeout(r,100));}throw Error('State stayed busy');};
 const run=async request=>{for(let i=0;i<100;i++){const r=await evaluate(`window.__TAURI_INTERNALS__.invoke('dispatch',{request:${JSON.stringify(request)}}).catch(error=>({error}))`);if(!r?.error)return r;if(r.error.code!=='busy')throw Error(JSON.stringify(r.error));await new Promise(r=>setTimeout(r,100));}throw Error('Backend stayed busy');};
 try {
- assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.viewer.verification');
+ assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),`lab.dailyai.pdf-toolkit.${suite}.verification`);
  assert.equal((await stateSnapshot()).dirty,false);
  await run({op:'open_project',path:path.join(output,'missing-font.pdftk')});
  await evaluate("document.querySelector('[data-action=toggle-mode]').click()");await wait("document.querySelectorAll('.reader-paper').length===2");

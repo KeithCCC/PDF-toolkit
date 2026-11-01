@@ -20,6 +20,7 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 mod activation;
+mod default_apps;
 mod documents;
 mod merge_queue;
 mod save;
@@ -291,6 +292,10 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
         );
         Ok(())
     };
+    if op == "open_default_apps" {
+        default_apps::open()?;
+        return Ok(Value::Null);
+    }
     if op == "state" {
         return Ok(snapshot(&s));
     }

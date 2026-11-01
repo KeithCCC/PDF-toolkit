@@ -1,7 +1,7 @@
 export type DocumentMode='view'|'edit';
 export type Capabilities={ view: boolean; copy_text: boolean; assemble: boolean; annotate: boolean; modify_text: boolean; };
 export type DocumentState={ mode: DocumentMode; active_group: string; capabilities: Capabilities; outputs: Record<string,{ destination: null|{ canonical_path: string; fingerprint: string ;}; saved_content_digest: string|null ;}>; project_path: string|null ;};
-export type ViewerPosition={ page: number; zoom: number; fit: 'width'|'page'|'custom';anchor?:{index:number;fx:number;fy:number};};
+export type ViewerPosition={ page: number; zoom: number; fit: 'width'|'page'|'custom';anchor?:{index:number;pageId?:string;fx:number;fy:number};};
 export function pageDimensions(width: number,height: number,rotation: number) { return rotation%180? { width: height,height: width }:{ width,height }; }
 export function fitScale(page: { width: number; height: number ;},available: { width: number; height: number ;},fit: 'width'|'page') {
   const width=Math.max(100,available.width-48)/page.width;
@@ -25,4 +25,10 @@ export function wheelZoom(scale:number,delta:number,mode:number) {
 
 export function zoomScrollOffset(pageOffset:number,pageFraction:number,newExtent:number,viewportFraction:number,viewportExtent:number) {
   return pageOffset+pageFraction*newExtent-viewportFraction*viewportExtent;
+}
+
+export function resolveAnchorIndex(anchor:{index:number;pageId?:string},pages:readonly {id:string}[]) {
+  if(!pages.length)return -1;
+  const found=anchor.pageId?pages.findIndex(page=>page.id===anchor.pageId):-1;
+  return found>=0?found:Math.max(0,Math.min(pages.length-1,Number.isFinite(anchor.index)?Math.trunc(anchor.index):0));
 }

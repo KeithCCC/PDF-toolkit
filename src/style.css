@@ -806,3 +806,54 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 
 .text-region.selected::after {content:"";position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;background:#2684ff;cursor:nwse-resize}
 .reader-thumbnails button[aria-current="page"] {outline:2px solid var(--focus-ring);outline-offset:-2px}
+
+/* Compact document reader: one persistent command row; contextual tools in Edit. */
+.app-shell {grid-template-rows:auto minmax(0,1fr) auto}
+.menubar {display:none}
+.primary-toolbar {min-height:48px;height:48px;padding:6px 8px;gap:6px;flex-wrap:nowrap}
+.primary-toolbar>button {padding:6px 9px;height:32px;flex-shrink:0}
+.reader-file-name {flex:1;min-width:36px;max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
+#reader-controls-host {flex-shrink:0}
+#reader-controls-host:empty {display:none}
+#reader-controls-host .reader-controls {padding:0;border:0;gap:5px;flex-wrap:nowrap;background:transparent}
+#reader-controls-host button {height:30px;min-width:28px;padding:4px 7px}
+#reader-controls-host input {height:29px;width:48px;padding:4px}
+#reader-controls-host #reader-zoom {width:52px}
+#reader-controls-host select {height:30px;padding:3px;max-width:140px}
+#reader-controls-host label {gap:3px}
+#reader-controls-host .separator {margin:0 3px;height:20px}
+#app-menu {position:relative;flex-shrink:0}
+#app-menu summary {list-style:none;cursor:pointer;height:32px;width:34px;display:flex;align-items:center;justify-content:center;border:1px solid var(--strong-border);border-radius:6px;font-size:22px;line-height:1}
+#app-menu summary::-webkit-details-marker {display:none}
+#app-menu summary:focus-visible {outline:2px solid var(--focus-ring);outline-offset:2px}
+.app-menu-body {position:absolute;right:0;top:38px;z-index:30;width:285px;padding:10px;background:var(--bar-bg);border:1px solid var(--strong-border);border-radius:8px;box-shadow:0 8px 30px #0004;max-height:calc(100vh - 65px);overflow:auto}
+#app-menu-commands {display:flex;flex-direction:column;gap:3px}
+#app-menu-commands>button {justify-content:flex-start;text-align:left;padding:8px;min-height:34px;white-space:normal;border-color:transparent;background:transparent}
+#app-menu-commands>button:hover {background:var(--active-bg)}
+.app-menu-body label {display:flex;align-items:center;gap:8px;padding:8px 2px;font-weight:400}
+.app-menu-body select {min-width:0;max-width:200px;flex:1}
+#document-switch[hidden] {display:none}
+.app-shell[data-mode="view"] {grid-template-rows:auto minmax(0,1fr)}
+.app-shell[data-mode="view"] .workspace {grid-template-columns:minmax(0,1fr)}
+.app-shell[data-mode="view"] #sidebar,.app-shell[data-mode="view"] footer {display:none}
+.app-shell[data-mode="edit"] #reader-controls-host,.app-shell[data-mode="edit"] #toggle-reader-nav,.app-shell[data-mode="edit"] #focus-reading {display:none}
+.app-shell[data-mode="view"] #app-menu [data-action="import"],.app-shell[data-mode="view"] #app-menu [data-action="office"] {display:flex}
+.app-shell[data-mode="edit"] .workspace {grid-template-columns:180px minmax(0,1fr)}
+#sidebar {padding:8px}
+.reader-layout {min-width:0}
+.reader-thumbnails {width:44px;padding:5px 4px;gap:4px}
+.reader-thumbnails button {min-height:32px;padding:5px 1px;font-size:11px;border-radius:5px;flex-shrink:0}
+.reader-thumbnails[hidden] {display:none}
+.reader-thumbnails button[aria-current="page"] {background:var(--active-bg);border-color:var(--accent)}
+.reader-scroll {position:relative;padding:16px;overflow-anchor:none;scrollbar-gutter:stable}
+.reader-paper {margin:0 auto 16px}
+#notice {display:none;position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:45;max-width:min(760px,90vw);padding:9px 12px;gap:12px;align-items:center;background:var(--bar-bg);color:var(--text);border:1px solid var(--strong-border);border-radius:7px;box-shadow:0 3px 15px #0003;white-space:pre-wrap;overflow-wrap:anywhere}
+#notice[data-visible="true"] {display:flex}
+#notice.error {border-color:#b44}
+#notice button {padding:1px 5px;border:0;background:transparent;font-size:18px;flex-shrink:0}
+#exit-reading {display:none;position:fixed;right:12px;top:8px;z-index:25;opacity:.85;padding:5px 9px;font-size:12px}
+.app-shell[data-focus="true"] {grid-template-rows:minmax(0,1fr)}
+.app-shell[data-focus="true"] header,.app-shell[data-focus="true"] .reader-thumbnails {display:none}
+.app-shell[data-focus="true"] #exit-reading {display:inline-flex}
+@media(max-width:1100px) {.reader-file-name {max-width:120px}.reader-page-label {display:none}.primary-toolbar>[data-action="open-pdf"] span,.primary-toolbar>[data-action="save-pdf"] span {display:none}}
+@media(max-width:950px) {.reader-file-name {max-width:80px}.primary-toolbar {gap:4px}#reader-controls-host .reader-controls {gap:3px}}

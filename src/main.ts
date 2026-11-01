@@ -1,4 +1,6 @@
 import {f} from './feature-text';
+import {r} from './reader-labels';
+import {retryBusy} from './ipc';
 import {mountViewer} from './viewer';
 import {openTextEditor,type TextEdits} from './text-editor';
 import type {DocumentState,ViewerPosition} from './document';
@@ -46,7 +48,9 @@ type Snapshot = {
   document:DocumentState;dirtyGroups:string[];projectDirty:boolean;protected:boolean;signed:boolean;
 };
 const emptyDocument:DocumentState={mode:'view',active_group:'',capabilities:{view:true,copy_text:true,assemble:true,annotate:true,modify_text:true},outputs:{},project_path:null};
-let reader:{dispose:()=>void}|null=null;
+let reader:{dispose:()=>void;setNavigationVisible:(visible:boolean)=>void;refreshLayout:(change?:()=>void)=>void}|null=null;
+let readerNavigation=localStorage.getItem('koharu-reader-navigation')!=='false';
+let focusReading=false;let noticeTimer=0;
 const readerPositions=new Map<string,ViewerPosition>();
 let drainingOpens=false;
 let pendingTextCommit:(()=>Promise<boolean>)|null=null;
@@ -67,7 +71,7 @@ let office = { word: false, excel: false };
 const cache = new Map<string, string>();
 let queue: Promise<unknown> = Promise.resolve();
 const call = <T = any>(request: object): Promise<T> => {
-  const work = queue.then(() => invoke<T>("dispatch", { request: {...request, locale:getLocale()} })).catch((error:unknown)=>{
+  const work = queue.then(() => retryBusy(()=>invoke<T>("dispatch", { request: {...request, locale:getLocale()} }))).catch((error:unknown)=>{
     if(error && typeof error==='object' && 'message' in error)throw new Error(String(error.message));
     throw error;
   });
@@ -92,7 +96,11 @@ function btn(action: string, label: string, ico?: string, disabled = false) {
   return `<button data-action="${action}" ${disabled ? "disabled" : ""}>${ico ? icon(ico) : ""}<span>${label}</span></button>`;
 }
 function toast(message: string, error = false) {
-  $("#notice").textContent = message;
+  clearTimeout(noticeTimer);
+  const notice=$<HTMLElement>('#notice');
+  const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='×';dismiss.ariaLabel=r('dismiss');dismiss.onclick=()=>{notice.dataset.visible='false';};
+  notice.replaceChildren(document.createTextNode(message),dismiss);notice.dataset.visible='true';notice.setAttribute('role',error?'alert':'status');
+  if(!error)noticeTimer=window.setTimeout(()=>{notice.dataset.visible='false';},5000);
   $("#notice").classList.toggle("error", error);
   const d = $<HTMLDialogElement>("#dialog");
   if (d?.open && error) {
@@ -111,6 +119,7 @@ function shell() {
     t("ui000", { p0: localStorage.getItem("theme") ?? "light", p1: btn("open-project", t("ui001")), p2: btn("save-project", t("ui002"), "save"), p3: btn("help", t("ui003")), p4: btn("import", t("ui004"), "plus"), p5: btn("office", t("ui005"), "file"), p6: btn("merge-inbox", t("ui006"), "file", true), p7: btn("export", t("ui007"), "export"), p8: btn("cancel", t("ui008")) });
   document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('toggle-mode',f('edit'))}${btn('edit-text',f('editText'))}${btn('add-text',f('addText'))}${btn('open-pending',f('pending'))}`);
   document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
+  compactToolbar();
   $("#theme").addEventListener("change", async (e) => {
     let t = (e.target as HTMLSelectElement).value;
     const next = {...preferences,theme:t as Preferences['theme']};
@@ -127,12 +136,18 @@ function shell() {
   });
   document.addEventListener("click", (e) => {
     const b = (e.target as Element).closest<HTMLElement>("[data-action]");
+    if(b?.closest('#app-menu'))$<HTMLDetailsElement>('#app-menu').open=false;
     if (b && !b.hasAttribute("disabled"))
       void action(b.dataset.action!, b).catch((err) =>
         toast(String(err), true),
       );
   });
+  document.addEventListener('pointerdown',event=>{const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open&&!menu.contains(event.target as Node))menu.open=false;});
   document.addEventListener("keydown", (e) => {
+    if(e.key==='Escape'&&!$<HTMLDialogElement>('#dialog').open){
+      const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open){menu.open=false;menu.querySelector<HTMLElement>('summary')!.focus();e.preventDefault();return;}
+      if(focusReading){setFocusReading(false);e.preventDefault();return;}
+    }
     if(e.ctrlKey && e.key.toLowerCase()==='s' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void savePdf(e.shiftKey);return;}
     if(e.ctrlKey && e.key.toLowerCase()==='o' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void choosePdf();return;}
     if(state.document.mode==='view')return;
@@ -152,6 +167,27 @@ function shell() {
     }
     if (e.key === "Delete") void change({ op: "delete", ids: [...selected] });
   });
+}
+function compactToolbar() {
+  const toolbar=$('.primary-toolbar');
+  const take=(name:string)=>document.querySelector<HTMLElement>(`[data-action="${name}"]`)!;
+  const open=take('open-pdf'),save=take('save-pdf'),mode=take('toggle-mode'),edit=take('edit-text'),add=take('add-text');
+  const commands=['save-pdf-as','open-pending','open-project','save-project','import','office','merge-inbox','export','help','settings'].map(take);
+  const theme=$<HTMLSelectElement>('#theme');
+  toolbar.innerHTML=`<button id="toggle-reader-nav" data-action="reader-nav" aria-controls="reader-navigation" aria-label="${r('navigation')}" title="${r('navigation')}">☰</button><span id="reader-file-name" class="reader-file-name"></span><div id="reader-controls-host"></div><button id="focus-reading" data-action="focus-reading" title="${r('focus')}" aria-label="${r('focus')}">⛶</button><details id="app-menu"><summary aria-label="${r('more')}" title="${r('more')}">⋯</summary><div class="app-menu-body"><label id="document-switch">${r('documents')}<select id="reader-document"></select></label><div id="app-menu-commands"></div><label id="reader-theme-label">${r('theme')}</label></div></details>`;
+  const title=$('#reader-file-name');toolbar.insertBefore(open,title);toolbar.insertBefore(save,title);
+  const more=$('#app-menu');toolbar.insertBefore(mode,more);toolbar.insertBefore(edit,more);toolbar.insertBefore(add,more);
+  $('#app-menu-commands').append(...commands);
+  $('#app-menu-commands').insertAdjacentHTML('beforeend',btn('default-viewer',r('defaultViewer')));
+  $('#reader-theme-label').append(theme);
+  const exit=document.createElement('button');exit.id='exit-reading';exit.dataset.action='exit-reading';exit.textContent=r('exit');$('.app-shell').append(exit);
+  $<HTMLSelectElement>('#reader-document').onchange=async event=>{const id=(event.target as HTMLSelectElement).value;state=await call<Snapshot>({op:'active_document',groupId:id});activeGroup=id;selected.clear();render();};
+}
+function setFocusReading(enabled:boolean) {
+  if(enabled&&(state.document.mode!=='view'||!allPages().length))return;
+  const change=()=>{focusReading=enabled;$('.app-shell').setAttribute('data-focus',String(enabled));$<HTMLDetailsElement>('#app-menu').open=false;};
+  if(reader)reader.refreshLayout(change);else change();
+  $<HTMLElement>(enabled?'#exit-reading':'#focus-reading').focus();
 }
 function selection() {
   document.querySelectorAll<HTMLElement>(".page-card").forEach((el) => {
@@ -264,15 +300,22 @@ function render() {
   selected = new Set([...selected].filter((id) => pageById(id)));
   if (!state.project.groups.some((g) => g.id === activeGroup))
     activeGroup = state.project.groups[0]?.id ?? "";
-  $('.app-shell').setAttribute('data-mode',state.document.mode);
+  if(state.document.mode!=='view')focusReading=false;
+  $('.app-shell').setAttribute('data-mode',state.document.mode);$('.app-shell').setAttribute('data-focus',String(focusReading));
+  const group=state.project.groups.find(g=>g.id===activeGroup);
+  $('#reader-file-name').textContent=group?.name??'Koharu PDF';$('#reader-file-name').setAttribute('title',group?.name??'Koharu PDF');
+  const nav=$<HTMLButtonElement>('#toggle-reader-nav');nav.setAttribute('aria-expanded',String(readerNavigation));nav.disabled=!group?.pages.length;
+  $<HTMLButtonElement>('#focus-reading').disabled=!group?.pages.length;
+  $('#document-switch').hidden=state.project.groups.length<2;
+  $<HTMLSelectElement>('#reader-document').innerHTML=state.project.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===activeGroup?'selected':''}>${esc(g.name)}</option>`).join('');
   $('.brand span').textContent=f(state.document.mode);
-  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'toggle-mode':state.document.mode==='view'?f('edit'):f('view'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>el.textContent=label);
+  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'toggle-mode':state.document.mode==='view'?f('edit'):f('view'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
   for(const action of ['save-pdf','save-pdf-as','edit-text','add-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || ((action==='edit-text'||action==='add-text')&&!state.document.capabilities.modify_text);}
   if(state.document.mode==='view') {
     $('#sidebar').innerHTML=state.project.groups.map(g=>`<button data-action="group" data-id="${esc(g.id)}" class="${g.id===activeGroup?'active':''}">${esc(g.name)} <small>${g.pages.length}</small></button>`).join('');
     const group=state.project.groups.find(g=>g.id===activeGroup);
     if(!group?.pages.length)$('#main').innerHTML=`<div class="reader-empty">${icon('file')}<h1>Koharu PDF</h1><p>${f('read')}</p>${btn('open-pdf',f('open'),'file')}</div>`;
-    else {let position=readerPositions.get(group.id);if(!position){position={page:0,zoom:1,fit:'width'};readerPositions.set(group.id,position);}reader=mountViewer($('#main'),{pages:group.pages,position,renderPage:(index,width)=>call({op:'render_document_page',groupId:group.id,index,width}),onEdit:()=>void switchMode('edit'),onError:error=>toast(String(error),true)});}
+    else {let position=readerPositions.get(group.id);if(!position){position={page:0,zoom:1,fit:'width'};readerPositions.set(group.id,position);}reader=mountViewer($('#main'),{pages:group.pages,position,renderPage:(index,width)=>call({op:'render_document_page',groupId:group.id,index,width}),controlsHost:$('#reader-controls-host'),navigationVisible:readerNavigation,onError:error=>toast(String(error),true)});}
     selection();return;
   }
   $("#sidebar").innerHTML =
@@ -1008,6 +1051,10 @@ async function action(name: string, el: HTMLElement) {
   }
   if (busy) return;
   switch (name) {
+    case 'reader-nav':readerNavigation=!readerNavigation;localStorage.setItem('koharu-reader-navigation',String(readerNavigation));reader?.setNavigationVisible(readerNavigation);$('#toggle-reader-nav').setAttribute('aria-expanded',String(readerNavigation));break;
+    case 'focus-reading':setFocusReading(true);break;
+    case 'exit-reading':setFocusReading(false);break;
+    case 'default-viewer':await call({op:'open_default_apps'});toast(r('defaultOpened'));break;
     case 'open-pdf': await choosePdf(); break;
     case 'save-pdf': await savePdf(false); break;
     case 'save-pdf-as': await savePdf(true); break;
@@ -1143,6 +1190,7 @@ async function action(name: string, el: HTMLElement) {
       break;
     }
     case "office":
+      if(!await switchMode("edit"))break;
       await officeImport();
       break;
     case "help":
@@ -1162,6 +1210,9 @@ function refreshLanguage() {
   const theme=$<HTMLSelectElement>('#theme');theme.setAttribute('aria-label',s('theme'));
   for(const option of theme.options)option.textContent=s(option.value as 'light'|'dark'|'system');
   theme.value=preferences.theme;$('.app-shell').setAttribute('data-theme',preferences.theme);
+  for(const [selector,key] of [['#toggle-reader-nav','navigation'],['#focus-reading','focus'],['#app-menu summary','more']] as const){$(selector).setAttribute('aria-label',r(key));$(selector).setAttribute('title',r(key));}
+  $('#document-switch').firstChild!.textContent=r('documents');$('#reader-theme-label').firstChild!.textContent=r('theme');
+  $('#exit-reading').textContent=r('exit');document.querySelectorAll<HTMLElement>('[data-action="default-viewer"] span').forEach(el=>el.textContent=r('defaultViewer'));
   render();toast(preferences.autosave?s('settingsSaved'):s('disabled'));
 }
 try { await initializeSettings(call,isTauri()); } catch(error) { console.error('Settings unavailable'); }

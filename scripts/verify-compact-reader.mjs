@@ -1,0 +1,44 @@
+// UI acceptance against the dedicated preview and a synthetic 100-page input only.
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+import path from 'node:path';
+const output=path.resolve('output/verification/reader');
+const tabs=await(await fetch('http://127.0.0.1:9235/json/list')).json();
+const ws=new WebSocket(tabs.find(p=>p.type==='page').webSocketDebuggerUrl);
+await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+let id=0;const pending=new Map();
+ws.onmessage=e=>{const m=JSON.parse(e.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}};
+const send=(method,params={})=>new Promise((resolve,reject)=>{const next=++id;pending.set(next,{resolve,reject});ws.send(JSON.stringify({id:next,method,params}));});
+const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+const wait=async expression=>{for(let i=0;i<200;i++){if(await evaluate(expression))return;await new Promise(r=>setTimeout(r,100));}throw Error('Timeout '+expression);};
+const run=async request=>{for(let i=0;i<100;i++){const result=await evaluate(`window.__TAURI_INTERNALS__.invoke('dispatch',{request:${JSON.stringify(request)}}).catch(error=>({error}))`);if(!result?.error)return result;if(result.error.code!=='busy')throw Error(JSON.stringify(result.error));await new Promise(r=>setTimeout(r,100));}throw Error('Backend stayed busy');};
+const click=async selector=>{await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);await evaluate('new Promise(requestAnimationFrame)');};
+const anchor=()=>evaluate(`(()=>{const s=document.querySelector('.reader-scroll'),v=s.getBoundingClientRect(),x=v.left+s.clientWidth*.55,y=v.top+s.clientHeight*.4;const p=[...s.querySelectorAll('.reader-paper')].find(p=>{const r=p.getBoundingClientRect();return y>=r.top&&y<r.bottom})??s.querySelector('.reader-paper');const r=p.getBoundingClientRect();return {index:Number(p.dataset.readerPage),x,y,fx:(x-r.left)/r.width,fy:(y-r.top)/r.height,dpr:devicePixelRatio}})()`);
+try {
+ assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.reader.verification');
+ assert.equal((await run({op:'settings'})).channel,'reader-test');
+ await run({op:'discard_recovery'});await run({op:'open_document',path:path.join(output,'100-page-reader.pdf'),discard:true});await send('Page.reload');
+ await wait("document.querySelectorAll('.reader-paper').length===100 && document.querySelector('.reader-paper img')?.naturalWidth>0");
+ await send('Emulation.setDeviceMetricsOverride',{width:1000,height:750,deviceScaleFactor:1,mobile:false});
+ await evaluate('new Promise(requestAnimationFrame)');
+ const chrome=await evaluate("(()=>{const a=document.querySelector('.app-shell').getBoundingClientRect(),s=document.querySelector('.reader-scroll').getBoundingClientRect();return {top:s.top-a.top,sidebar:document.querySelector('#sidebar').getBoundingClientRect().width,footer:document.querySelector('footer').getBoundingClientRect().height}})()");
+ assert.ok(chrome.top<=52,JSON.stringify(chrome));assert.equal(chrome.sidebar,0);assert.equal(chrome.footer,0);
+ if(await evaluate("document.querySelector('#toggle-reader-nav').getAttribute('aria-expanded')==='false'"))await click('#toggle-reader-nav');
+ assert.ok(await evaluate("document.querySelector('.reader-thumbnails').getBoundingClientRect().width<=48"));
+ await click('#toggle-reader-nav');assert.equal(await evaluate("document.querySelector('.reader-thumbnails').getBoundingClientRect().width"),0);
+ await send('Page.reload');await wait("document.querySelectorAll('.reader-paper').length===100");assert.equal(await evaluate("document.querySelector('#toggle-reader-nav').getAttribute('aria-expanded')"),'false');
+ await evaluate("document.querySelector('#reader-page').value='30';document.querySelector('#reader-page').dispatchEvent(new Event('change'))");await wait("Number(document.querySelector('#reader-page').value)===30 && document.querySelector('[data-reader-page=\"29\"] img')?.naturalWidth>0");
+ const before=await anchor();const zoomBefore=Number(await evaluate("document.querySelector('#reader-zoom').value"));
+ await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:before.x,y:before.y,deltaX:0,deltaY:-120,modifiers:2});
+ await wait(`Number(document.querySelector('#reader-zoom').value)>${zoomBefore}`);const after=await anchor();assert.equal(after.index,before.index);assert.ok(Math.abs(after.fx-before.fx)<.015,JSON.stringify({before,after}));assert.ok(Math.abs(after.fy-before.fy)<.015,JSON.stringify({before,after}));assert.equal(after.dpr,before.dpr);
+ const scrollBefore=await evaluate("document.querySelector('.reader-scroll').scrollTop");const zoomAfter=await evaluate("document.querySelector('#reader-zoom').value");await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:before.x,y:before.y,deltaX:0,deltaY:120});await wait(`document.querySelector('.reader-scroll').scrollTop>${scrollBefore}`);assert.equal(await evaluate("document.querySelector('#reader-zoom').value"),zoomAfter);
+ await click('#focus-reading');assert.equal(await evaluate("document.querySelector('header').getBoundingClientRect().height"),0);assert.equal(await evaluate("document.querySelector('.reader-thumbnails').getBoundingClientRect().width"),0);assert.equal(await evaluate("document.querySelector('#exit-reading').getBoundingClientRect().width>0"),true);
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await wait("document.querySelector('.app-shell').dataset.focus!=='true'");
+ await click('#app-menu summary');assert.ok(await evaluate("document.querySelector('#app-menu').open"));for(const action of ['save-pdf-as','open-project','save-project','settings','export','default-viewer'])assert.ok(await evaluate(`document.querySelector('#app-menu [data-action=\"${action}\"]').getBoundingClientRect().height>0`),action);
+ await click('#app-menu [data-action=settings]');await wait("document.querySelector('#dialog').open && document.querySelector('#settings-form')");await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await wait("!document.querySelector('#dialog').open");
+ await evaluate("document.querySelector('#reader-fit').value='width';document.querySelector('#reader-fit').dispatchEvent(new Event('change'))");await send('Emulation.setDeviceMetricsOverride',{width:1100,height:850,deviceScaleFactor:1.5,mobile:false});await wait("document.querySelector('.reader-scroll').scrollWidth<=document.querySelector('.reader-scroll').clientWidth+2");
+ await click('[data-action=toggle-mode]');await wait("document.querySelector('.app-shell').dataset.mode==='edit' && document.querySelector('.page-card')");await click('[data-action=toggle-mode]');await wait("document.querySelector('.app-shell').dataset.mode==='view' && document.querySelector('.reader-paper')");
+ const report={passed:true,chrome,checks:['one compact toolbar','no wide document sidebar/footer','compact hideable persisted page rail','pointer-anchored Ctrl+wheel without browser zoom','normal wheel scrolls','focus and Escape','menu commands/settings dialog','fit resize and edit/view transition']};
+ writeFileSync(path.join(output,'compact-report.json'),JSON.stringify(report,null,2));const screenshot=await send('Page.captureScreenshot',{format:'png'});writeFileSync(path.join(output,'compact-reader.png'),Buffer.from(screenshot.data,'base64'));console.log(JSON.stringify(report));
+}finally{await send('Emulation.clearDeviceMetricsOverride').catch(()=>{});ws.close();}

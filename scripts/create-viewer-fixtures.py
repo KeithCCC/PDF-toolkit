@@ -2,11 +2,14 @@
 import json
 from pathlib import Path
 import zipfile
+import argparse
 
 import pymupdf as pdf
 
 root = Path(__file__).resolve().parents[1]
-output = root / "output" / "verification" / "viewer"
+parser=argparse.ArgumentParser()
+parser.add_argument('--suite',choices=['viewer','reader'],default='viewer')
+output = root / "output" / "verification" / parser.parse_args().suite
 output.mkdir(parents=True, exist_ok=True)
 
 doc = pdf.open()

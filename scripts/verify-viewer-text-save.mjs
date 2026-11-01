@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {writeFileSync,mkdirSync,readFileSync} from 'node:fs';
 import {execFile} from 'node:child_process';
 import path from 'node:path';
-const output=path.resolve('output/verification/viewer');mkdirSync(output,{recursive:true});
-const tabs=await(await fetch('http://127.0.0.1:9225/json/list')).json();
+const suite=process.env.KOHARU_TEST_SUITE==='reader'?'reader':'viewer';
+const output=path.resolve('output/verification/'+suite);mkdirSync(output,{recursive:true});
+const tabs=await(await fetch(`http://127.0.0.1:${suite==='reader'?9235:9225}/json/list`)).json();
 const ws=new WebSocket(tabs.find(p=>p.type==='page').webSocketDebuggerUrl);
 await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
 let sequence=0;const pending=new Map();const errors=[];const evidence=[];
@@ -18,8 +19,8 @@ const stateExpr="window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'stat
 const screenshot=async name=>{const shot=await send('Page.captureScreenshot',{format:'png'});writeFileSync(path.join(output,name),Buffer.from(shot.data,'base64'));};
 try {
  await send('Runtime.enable');await wait("!!window.__TAURI_INTERNALS__ && !!document.querySelector('.app-shell')");
- const info=await run({op:'settings'});assert.equal(info.channel,'viewer-test');assert.match(info.recoveryPath,/KoharuPDF\.ViewerVerification/);
- assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.viewer.verification');
+ const info=await run({op:'settings'});assert.equal(info.channel,suite+'-test');assert.ok(info.recoveryPath.includes(suite==='reader'?'KoharuPDF.ReaderVerification':'KoharuPDF.ViewerVerification'));
+ assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),`lab.dailyai.pdf-toolkit.${suite}.verification`);
  await wait("document.querySelectorAll('.reader-paper img').length>=1",'startup opens PDF in the reader');
  let state=await run({op:'state'});assert.equal(state.document.mode,'view');assert.equal(state.dirty,false);assert.equal(state.project.groups[0].pages.length,2);
  const originalPath=state.project.groups[0].pages[0].source_path;assert.ok(originalPath.startsWith(output));
