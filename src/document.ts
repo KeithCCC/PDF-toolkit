@@ -1,7 +1,7 @@
 export type DocumentMode='view'|'edit';
 export type Capabilities={ view: boolean; copy_text: boolean; assemble: boolean; annotate: boolean; modify_text: boolean; };
 export type DocumentState={ mode: DocumentMode; active_group: string; capabilities: Capabilities; outputs: Record<string,{ destination: null|{ canonical_path: string; fingerprint: string ;}; saved_content_digest: string|null ;}>; project_path: string|null ;};
-export type ViewerPosition={ page: number; zoom: number; fit: 'width'|'page'|'custom' ;};
+export type ViewerPosition={ page: number; zoom: number; fit: 'width'|'page'|'custom';anchor?:{index:number;fx:number;fy:number};};
 export function pageDimensions(width: number,height: number,rotation: number) { return rotation%180? { width: height,height: width }:{ width,height }; }
 export function fitScale(page: { width: number; height: number ;},available: { width: number; height: number ;},fit: 'width'|'page') {
   const width=Math.max(100,available.width-48)/page.width;
@@ -15,4 +15,14 @@ export function currentPageIndex(pages: { top: number; bottom: number ;}[],viewp
   const readingLine=viewport.top+Math.min(150,viewport.height*.25);
   const index=pages.findIndex(p => p.bottom>readingLine);
   return index<0? Math.max(0,pages.length-1):index;
+}
+
+export function wheelZoom(scale:number,delta:number,mode:number) {
+  if(!Number.isFinite(delta)||!Number.isFinite(scale)) return Number.isFinite(scale)?scale:1;
+  const pixels=delta*(mode===1?16:mode===2?800:1);
+  return Math.max(.1,Math.min(5,scale*Math.exp(-pixels*.002)));
+}
+
+export function zoomScrollOffset(pageOffset:number,pageFraction:number,newExtent:number,viewportFraction:number,viewportExtent:number) {
+  return pageOffset+pageFraction*newExtent-viewportFraction*viewportExtent;
 }

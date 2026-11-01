@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pageDimensions,fitScale,pagePoint,currentPageIndex} from '../src/document.ts';
+import {pageDimensions,fitScale,pagePoint,currentPageIndex,wheelZoom,zoomScrollOffset} from '../src/document.ts';
 test('rotated reader pages fit the available width',()=>{
  assert.deepEqual(pageDimensions(595,842,90),{width:842,height:595});
  assert.equal(fitScale({width:600,height:800},{width:648,height:448},'width'),1);
@@ -13,4 +13,22 @@ test('text editor positions use page points at any display scale',()=>{
 test('prefetched pages do not change the currently visible page',()=>{
  assert.equal(currentPageIndex([{top:24,bottom:824},{top:848,bottom:1648}],{top:0,height:500}),0);
  assert.equal(currentPageIndex([{top:-810,bottom:-10},{top:14,bottom:814}],{top:0,height:500}),1);
+});
+
+test('wheel zoom normalizes wheel units, clamps scale and rejects nonfinite input',()=>{
+ assert.ok(wheelZoom(1,-120,0)>1);
+ assert.ok(wheelZoom(1,120,0)<1);
+ assert.equal(wheelZoom(1,-3,1),wheelZoom(1,-48,0));
+ assert.equal(wheelZoom(1,-1,2),wheelZoom(1,-800,0));
+ assert.equal(wheelZoom(4,-10000,0),5);
+ assert.equal(wheelZoom(.2,10000,0),.1);
+ assert.equal(wheelZoom(1,NaN,0),1);
+});
+
+test('zoom keeps the pointed page fraction at the same viewport position',()=>{
+ const pointer=350,viewport=100,pageTop=150;
+ const offset=zoomScrollOffset(0,(pointer-pageTop)/800,1200,.5,500);
+ assert.equal(offset,50);
+ assert.equal((pointer-pageTop)/800,(pointer-viewport+offset)/1200);
+ assert.equal(zoomScrollOffset(0,.25,400,.5,500),-150);
 });

@@ -24,7 +24,7 @@
 
 ### Task 1: Zoom and anchor geometry
 Files: src/document.ts; scripts/test-document.mjs.
-Interfaces: wheelZoom(scale:number,delta:number,mode:number):number; zoomScrollOffset(pointer:number,viewportOrigin:number,pageOrigin:number,oldExtent:number,newExtent:number):number. Bounds 10–500%; exponential wheel response, deltaMode normalization and finite input safety.
+Interfaces: wheelZoom(scale:number,delta:number,mode:number):number; zoomScrollOffset(pageOffset:number,pageFraction:number,newExtent:number,viewportFraction:number,viewportExtent:number):number. Bounds 10–500%; exponential wheel response, deltaMode normalization and finite input safety.
 - [ ] Add failing geometry tests for anchor invariance, scale bounds and line/pixel wheel inputs; run node --test scripts/test-document.mjs (RED).
 - [ ] Implement helpers and run the same tests (GREEN).
 
