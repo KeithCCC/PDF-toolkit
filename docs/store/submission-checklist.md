@@ -15,7 +15,7 @@
 - App category, age rating/questionnaire and any regulatory declarations
 
 ## Release gates
-- Final version selection: app 0.2.1, candidate MSIX 1.0.0.0
+- Prepared update: app 1.1.0, MSIX 1.1.0.0; confirm no equal/newer Partner Center package exists. See [1.1.0 upload kit](1.1.0/UPLOAD.md).
 - Final artifact path/bytes/SHA256 from output/msix/Store/artifact.json
 - Signed test install, launch, real Explorer 2/20/100 selection
 - Update, uninstall, reinstall, NSIS coexistence and migration
@@ -24,7 +24,7 @@
 - Keyboard, Narrator, 100/150/200% display scale, high contrast
 - License inventory and package content review
 - WACK against the exact final package; archive report
-- Final ja/en screenshots and accurate listing text
+- Final ja/en screenshots and listing text: prepared for 1.1.0 in `output/releases/1.1.0`; sources in `docs/store/1.1.0`.
 - Public URL validation and owner approval to submit
 
 Official references checked 2026-09-22:

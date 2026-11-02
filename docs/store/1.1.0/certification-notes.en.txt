@@ -1,0 +1,16 @@
+Koharu PDF 1.1.0 / MSIX 1.1.0.0 — x64 Windows desktop
+
+No in-app sign-in or test account is required. PDF processing takes place on the PC. Desktop Microsoft Office is needed only for optional Word/Excel import. Microsoft Edge WebView2 Evergreen Runtime is required. The MSIX does not bundle a Runtime installer.
+
+Suggested update checks:
+1. Open a normal PDF. It starts in View. Open another PDF; each file has a separate tab. Switch tabs and verify the reading position is retained.
+2. Hide/show the page rail; use Focus Reading and Escape; hold Ctrl while scrolling to change PDF zoom.
+3. Switch to Edit. Rotate a page and choose Save PDF. Use Save As for a separate copy. Protected/signed documents may require a separate destination or Advanced Export.
+4. Choose Edit text on a supported native-text PDF, select a text region, choose an available font, adjust its size/box dimensions as needed, and apply. Add Text creates new text boxes. Scanned image text/OCR is not supported.
+5. Edit both files and close a dirty tab. Cancel keeps it open. Close the window; each dirty tab must be saved or explicitly discarded. With autosave enabled, an interrupted session can restore multiple dirty files after restart.
+6. In Settings, switch between English and Japanese; also check Use Windows language. This detects the Windows display language, using Japanese for Japanese Windows and English otherwise.
+7. The Default PDF app action opens Windows Default Apps settings. The user makes the association choice; the app does not overwrite UserChoice.
+
+runFullTrust is used for the desktop Tauri app, PDFium, native file dialogs and optional Office conversion. Packaged COM declarations provide the PDF Explorer merge command. Project and recovery files may contain decrypted PDF copies and are not encrypted; entered passwords are not saved.
+
+These are proposed reviewer notes, not a claim that final installed-MSIX/WACK acceptance has been completed. Check those gates and the product's existing privacy/support URLs before submission.

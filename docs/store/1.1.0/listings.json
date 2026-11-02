@@ -1,0 +1,58 @@
+{
+  "version": "1.1.0",
+  "packageVersion": "1.1.0.0",
+  "en-US": {
+    "productName": "Koharu PDF",
+    "shortDescription": "Read PDFs in a clean, tabbed viewer. Edit supported text, organize pages and save your changes—all on your PC.",
+    "description": "Koharu PDF brings everyday PDF reading and editing into one Windows app. Open a document to start reading, then switch to Edit when you need to make changes.\n\nKeep several PDFs open in separate tabs. Each tab keeps its own edits, undo history and reading position, so you can move between documents without losing your place. A compact toolbar, hideable page navigation and Focus Reading give more space to the page. Hold Ctrl and scroll to zoom around the pointer.\n\nCorrect supported text already in a PDF or add new text boxes. Choose a font family and size, use available bold and italic faces, and adjust underline, color and alignment.\n\nArrange pages visually: rotate, reorder, copy, delete, merge, split or extract the pages you need. Add comments, page numbers and watermarks. Advanced Export includes compression and password protection.\n\nSave PDF writes changes directly to the current PDF when supported. Save As creates a separate copy. Save a project to continue working later, and use per-tab recovery to restore unsaved work after a restart.\n\nPDF processing takes place on your PC; the app does not upload your documents for processing. Choose English or Japanese, or follow your Windows display language. Light, dark and system themes are available.\n\nText editing depends on the document structure and available fonts. Scanned image text requires OCR, which is not included. Some protected or signed documents require a separate copy or Advanced Export. Compression results vary by document. Word/Excel import requires desktop Microsoft Office; Word/Excel exports contain page images, not reconstructed editable text.\n\nProject and recovery files can contain decrypted PDF copies and are not encrypted. Review your recovery settings and storage locations when handling confidential files.",
+    "features": [
+      "Clean PDF viewer with separate document tabs",
+      "Reading position and edits retained per tab",
+      "Focus Reading and hideable page navigation",
+      "Ctrl+scroll zoom around the pointer",
+      "Edit supported existing text and add new text boxes",
+      "Font family, size, available bold/italic faces, underline and color",
+      "Rotate, reorder, merge, split and extract PDF pages",
+      "Direct Save PDF and Save As",
+      "Page numbers, watermarks, comments and advanced export options",
+      "Per-tab recovery, English/Japanese UI and theme selection"
+    ],
+    "whatsNew": "Version 1.1.0 makes Koharu PDF easier to read, edit and save.\n\n• Open PDFs in View mode and switch to Edit when needed.\n• Keep multiple files in separate tabs, each with its own edits, undo history and reading position.\n• Enjoy a shorter toolbar, hideable page navigation and Focus Reading.\n• Hold Ctrl and scroll to zoom around the pointer.\n• Edit supported existing PDF text or add text boxes, with font family, size, available bold/italic styles, underline, color and alignment.\n• Save PDF directly after common changes; use Save As for a separate copy.\n• Restore unsaved work across multiple tabs after a restart.\n• Open Windows Default Apps settings from the app to choose Koharu PDF as your PDF viewer.\n\nEnglish and Japanese are supported, with automatic Windows-language selection by default.",
+    "announcement": "Koharu PDF 1.1.0: more room for your documents.\n\nRead PDFs in a cleaner viewer, keep files open in separate tabs and zoom with Ctrl+scroll. Switch to Edit to change supported PDF text or add formatted text boxes, organize pages and save with fewer steps. Each tab keeps your edits and reading position, with recovery for unsaved work.\n\nAvailable in English and Japanese. Update through Microsoft Store once version 1.1.0 is available for your device.",
+    "keywords": ["PDF viewer", "PDF editor", "merge PDF", "split PDF", "edit PDF text", "PDF reader", "compress PDF"],
+    "requirements": ["x64 Windows 10 build 19041 or later, or Windows 11", "Microsoft Edge WebView2 Evergreen Runtime", "Desktop Microsoft Office is required only for Word/Excel import"],
+    "screenshots": [
+      {"file": "01-reader-tabs.png", "caption": "Read in a compact viewer and switch between separate PDF tabs without losing your place."},
+      {"file": "02-focus-reading.png", "caption": "Focus Reading hides the toolbar and navigation to give the document more room."},
+      {"file": "03-text-editing.png", "caption": "Select supported PDF text and adjust its font, size, style and placement. You can also add new text boxes."},
+      {"file": "04-organize-pages.png", "caption": "Use page thumbnails to organize multiple PDFs, rotate pages, and prepare the pages you want to save."}
+    ]
+  },
+  "ja-JP": {
+    "productName": "Koharu PDF",
+    "shortDescription": "PDFをすっきり表示し、タブで切り替え。文字の編集、ページの整理、変更の保存まで、このPC内で行えます。",
+    "description": "Koharu PDFは、PDFの閲覧と日常的な編集をひとつにまとめたWindowsアプリです。PDFを開くと閲覧モードで表示され、変更したいときに編集モードへ切り替えられます。\n\n複数のPDFをそれぞれのタブで開き、編集内容、元に戻す履歴、読んでいた位置をファイルごとに保持します。コンパクトなツールバー、非表示にできるページナビゲーション、集中して読むための表示で、ページを広く使えます。Ctrlキーを押しながらスクロールすると、ポインターの位置を中心に拡大・縮小できます。\n\n対応するPDF内の文字を修正したり、新しいテキストボックスを追加したりできます。フォント、サイズ、利用できる太字・斜体、下線、文字色、配置を調整できます。\n\nサムネイルを見ながらページを回転、並べ替え、コピー、削除、結合、分割、抽出。コメント、ページ番号、透かしも追加できます。詳細書き出しでは、圧縮やパスワード保護を設定できます。\n\n通常の変更は「PDFを保存」から直接保存でき、「名前を付けて保存」で別のコピーを作成できます。作業ファイルを保存して後から再開したり、タブごとの復旧データから再起動後に未保存の作業を戻したりできます。\n\nPDFの処理はPC内で行い、処理のために文書をアップロードしません。日本語・英語を選ぶほか、Windowsの表示言語に合わせることもできます。ライト・ダーク・システムテーマに対応しています。\n\n文字を編集できる範囲は、PDFの構造と利用可能なフォントによって異なります。スキャン画像の文字認識（OCR）には対応していません。保護・署名された文書では、別のコピーへの保存や詳細書き出しが必要になる場合があります。圧縮後のサイズは文書によって異なります。Word・Excelからの取り込みにはデスクトップ版Microsoft Officeが必要です。Word・Excelへの出力はページ画像で、編集可能な本文への変換ではありません。\n\n作業ファイルと復旧データには解除済みのPDFコピーが含まれる場合があり、暗号化されません。機密文書を扱う際は、保存先と復旧設定をご確認ください。",
+    "features": [
+      "複数のPDFをタブで切り替える、すっきりした閲覧画面",
+      "編集内容と読んでいた位置をタブごとに保持",
+      "集中して読むための表示と、非表示にできるページナビゲーション",
+      "Ctrl＋スクロールでポインター位置を中心に拡大・縮小",
+      "対応する既存の文字の編集と、テキストボックスの追加",
+      "フォント・サイズ・利用できる太字や斜体・下線・文字色の調整",
+      "ページの回転・並べ替え・結合・分割・抽出",
+      "PDFの直接保存と、名前を付けて保存",
+      "ページ番号・透かし・コメント・詳細書き出し",
+      "タブごとの復旧、日本語・英語表示、テーマ切り替え"
+    ],
+    "whatsNew": "バージョン1.1.0では、PDFの閲覧・編集・保存を使いやすくしました。\n\n・PDFを開くと閲覧モードで表示し、必要なときに編集へ切り替えられます。\n・複数のファイルを別々のタブで開き、編集内容、元に戻す履歴、読んでいた位置をそれぞれ保持します。\n・ツールバーをコンパクトにし、ページナビゲーションの非表示と、集中して読むための表示を追加しました。\n・Ctrlキーを押しながらスクロールして、ポインター位置を中心に拡大・縮小できます。\n・対応するPDF内の文字の編集と、テキストボックスの追加に対応。フォント、サイズ、利用できる太字・斜体、下線、文字色、配置を調整できます。\n・通常の変更を「PDFを保存」から直接保存でき、別のコピーも作成できます。\n・再起動後に、複数タブの未保存の作業を復元できます。\n・アプリからWindowsの既定のアプリ設定を開き、PDFビューアーを選べます。\n\n日本語・英語に対応し、初期設定ではWindowsの表示言語に合わせます。",
+    "announcement": "Koharu PDF 1.1.0 — PDFを、もっと広く、読みやすく。\n\n閲覧画面をすっきり整理し、複数のPDFをタブで切り替えられるようになりました。Ctrl＋スクロールで拡大・縮小し、必要なときだけ編集モードへ。対応する文字の修正やテキストの追加、ページの整理から保存まで、少ない手順で進められます。編集内容と読んでいた位置はタブごとに保持し、未保存の作業の復旧にも対応しています。\n\n日本語・英語で利用できます。バージョン1.1.0の配信後、お使いの端末のMicrosoft Storeから更新してください。",
+    "keywords": ["PDF閲覧", "PDF編集", "PDF結合", "PDF分割", "文字編集", "PDFビューアー", "PDF圧縮"],
+    "requirements": ["x64版Windows 10 ビルド19041以降、またはWindows 11", "Microsoft Edge WebView2 Evergreen Runtime", "Word・Excelの取り込み時のみ、デスクトップ版Microsoft Officeが必要"],
+    "screenshots": [
+      {"file": "01-reader-tabs.png", "caption": "コンパクトな閲覧画面。複数のPDFをタブで切り替え、読んでいた位置を保持します。"},
+      {"file": "02-focus-reading.png", "caption": "ツールバーとナビゲーションを隠し、PDFを広く表示して読むことに集中できます。"},
+      {"file": "03-text-editing.png", "caption": "対応するPDFの文字を選び、フォントやサイズ、スタイル、位置を調整。新しいテキストも追加できます。"},
+      {"file": "04-organize-pages.png", "caption": "サムネイルで複数のPDFのページを整理。回転や並べ替えを行い、保存するページをまとめられます。"}
+    ]
+  }
+}
