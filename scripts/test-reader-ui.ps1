@@ -5,7 +5,10 @@ $exe=Join-Path $root 'output/verification/reader/app/pdf-toolkit.exe'
 $oldSuite=$env:KOHARU_TEST_SUITE
 function Wait-Reader {
  for($attempt=0;$attempt -lt 100;$attempt++) {
-  try {if((Invoke-RestMethod 'http://127.0.0.1:9235/json/list').Count){return}} catch {}
+  try {
+   $pages=Invoke-RestMethod 'http://127.0.0.1:9235/json/list'
+   if($pages | Where-Object { $_.type -eq 'page' -and $_.url -match '^https?://tauri\.localhost/' -and $_.title -eq 'Koharu PDF' }){return}
+  } catch {}
   Start-Sleep -Milliseconds 200
  }
  throw 'Dedicated reader WebView2 diagnostics did not become ready'
