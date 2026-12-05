@@ -19,7 +19,10 @@ try {
  assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),`lab.dailyai.pdf-toolkit.${suite}.verification`);
  assert.equal((await stateSnapshot()).dirty,false);
  await run({op:'open_project',path:path.join(output,'missing-font.pdftk')});
- await evaluate("document.querySelector('[data-action=toggle-mode]').click()");await wait("document.querySelectorAll('.reader-paper').length===2");
+ // Direct fixture loading bypasses the file dialog and its UI refresh.
+ await send('Page.reload');
+ await wait("document.querySelectorAll('.page-card[data-group=\"portable-group\"]').length===2");
+ await evaluate("document.querySelector('.page-card[data-group=\"portable-group\"]').click()");
  await evaluate("document.querySelector('[data-action=edit-text]').click()");await wait("document.querySelector('#text-repair-fonts') && document.querySelector('#text-page-image').complete");
  assert.match(await evaluate("document.querySelector('#text-font-repair').textContent"),/MissingOnThisMachine/);
  await evaluate("document.querySelector('#text-replacement-font').value='Helvetica';document.querySelector('#text-repair-fonts').click()");

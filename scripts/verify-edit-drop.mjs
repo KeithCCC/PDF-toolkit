@@ -23,6 +23,7 @@ try{
  await run({op:'open_document',path:path.join(output,'日本語 reader input.pdf'),discard:true});await evaluate('window.__dropReload=true');await send('Page.reload');await wait("window.__dropReload!==true && document.querySelector('.file-tab-select')");
  await click('[data-action=toggle-mode]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");const before=await run({op:'state'});
  await evaluate(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to',{target:{kind:'Window',label:'main'},event:'tauri://drag-drop',payload:{paths:[${JSON.stringify(path.join(output,'100-page-reader.pdf'))}],position:{x:300,y:300}}})`);
- await new Promise(r=>setTimeout(r,1000));const after=await run({op:'state'});assert.equal(after.tabs.length,2,'A file dropped while editing must open its own tab');
+ await wait("document.querySelectorAll('.file-tab-select').length===2");
+ const after=await run({op:'state'});assert.equal(after.tabs.length,2,'A file dropped while editing must open its own tab');
  await run({op:'switch_tab',tabId:before.activeTab});assert.deepEqual((await run({op:'state'})).project,before.project);console.log(JSON.stringify({passed:true,editDropOpenedNewTab:true}));
 }finally{ws.close();}

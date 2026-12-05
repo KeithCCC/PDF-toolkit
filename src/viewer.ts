@@ -132,6 +132,15 @@ export function mountViewer(host:HTMLElement,c:Context) {
           if(bounds.bottom<viewport.top-600 || bounds.top>viewport.bottom+600)continue;
           const image=new Image();image.alt=`${r('page')} ${index+1}`;image.src=data;image.draggable=false;
           figure.querySelector('img')?.remove();figure.append(image);figure.dataset.renderWidth=String(width);figure.classList.remove('render-error');
+          const rendered=[...scroll.querySelectorAll<HTMLElement>('.reader-paper:has(img)')];
+          if(rendered.length>16) {
+            rendered.sort((a,b)=>Math.abs(Number(b.dataset.readerPage)-position.page)-Math.abs(Number(a.dataset.readerPage)-position.page));
+            for(const old of rendered.slice(0,rendered.length-12)){
+              if(Math.abs(Number(old.dataset.readerPage)-position.page)<=5 || selectionIntersects(old))continue;
+              old.querySelector('img')?.remove();
+              old.querySelector('.reader-page-content')?.remove();
+            }
+          }
           if(!figure.querySelector('.reader-page-content')){
             try {
               const content=await c.pageContent(index);
@@ -145,15 +154,6 @@ export function mountViewer(host:HTMLElement,c:Context) {
                 enqueueVisible();
               });
             } catch(error) {if(live)c.onError(error);}
-          }
-          const rendered=[...scroll.querySelectorAll<HTMLElement>('.reader-paper:has(img)')];
-          if(rendered.length>16) {
-            rendered.sort((a,b)=>Math.abs(Number(b.dataset.readerPage)-position.page)-Math.abs(Number(a.dataset.readerPage)-position.page));
-            for(const old of rendered.slice(0,rendered.length-12)){
-              if(Math.abs(Number(old.dataset.readerPage)-position.page)<=5 || selectionIntersects(old))continue;
-              old.querySelector('img')?.remove();
-              old.querySelector('.reader-page-content')?.remove();
-            }
           }
         } catch(error) {if(live&&ticket===generation){figure.classList.add('render-error');figure.title=String(error);c.onError(error);}}
       }

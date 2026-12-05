@@ -45,6 +45,35 @@ async function key(key, code, windowsVirtualKeyCode, modifiers = 0) {
   }
 }
 
+// Exercise WebView2's pointer selection and real Ctrl+C / Ctrl+V handling.
+async function copyJapaneseText(pageIndex) {
+  const paper = `[data-reader-page="${pageIndex}"]`;
+  await evaluate(`document.querySelector('${paper}').scrollIntoView({block:'start'})`);
+  await waitFor(`document.querySelectorAll('${paper} .reader-glyph').length >= 2`);
+  await evaluate(`document.querySelector('${paper} .reader-glyph').scrollIntoView({block:'center'})`);
+  const points = await evaluate(`(() => {
+    const glyphs = [...document.querySelectorAll('${paper} .reader-glyph')];
+    const bounds = ['東', '洋'].map(char => glyphs.find(glyph => glyph.textContent === char).getBoundingClientRect());
+    const vertical = Math.abs(bounds[1].y - bounds[0].y) > Math.abs(bounds[1].x - bounds[0].x);
+    return bounds.map((rect, i) => {
+      const offset = i === 0 ? 0.15 : 0.85;
+      return {
+        x: rect.left + rect.width * (vertical ? 0.5 : offset),
+        y: rect.top + rect.height * (vertical ? offset : 0.5),
+      };
+    });
+  })()`);
+  await send('Input.dispatchMouseEvent', {type:'mousePressed', ...points[0], button:'left', clickCount:1});
+  await send('Input.dispatchMouseEvent', {type:'mouseMoved', ...points[1], button:'left', buttons:1});
+  await send('Input.dispatchMouseEvent', {type:'mouseReleased', ...points[1], button:'left', clickCount:1});
+  assert.equal((await evaluate('window.getSelection().toString()')).trim(), '東洋');
+  await key('c', 'KeyC', 67, 2);
+  await key('f', 'KeyF', 70, 2);
+  await key('v', 'KeyV', 86, 2);
+  assert.equal(await evaluate("document.querySelector('#reader-search-query').value.trim()"), '東洋');
+  await key('Escape', 'Escape', 27);
+}
+
 try {
   assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),
     storeBuild ? 'lab.dailyai.pdf-toolkit.msix.store' : 'lab.dailyai.pdf-toolkit.reader.verification');
@@ -100,6 +129,11 @@ try {
   await waitFor("/^(No matches|一致する文字列はありません)$/.test(document.querySelector('#reader-search-status').textContent)");
   assert.equal(await evaluate("document.querySelector('.search-next').disabled"), true);
   await key('Escape', 'Escape', 27);
+  if (process.argv.includes('--synthetic')) {
+    await copyJapaneseText(0);
+    await copyJapaneseText(2);
+    console.log('Japanese text selected with the pointer and copied on normal and rotated cropped pages');
+  }
   console.log('Japanese reader search found 6 matches and navigated among pages 1, 3 and 4');
 } finally {
   ws.close();

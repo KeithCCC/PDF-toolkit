@@ -817,7 +817,11 @@ async function drainActivations() {
       if(!completed)break;
       await call({op:'complete_activation',id:request.id});
     }
-  }catch(error){toast(String(error),true);}finally{drainingOpens=false;}
+  }catch(error){toast(String(error),true);}finally{
+    drainingOpens=false;
+    // A file can arrive while the last native activation lookup is in flight.
+    if(droppedFiles.length)queueMicrotask(()=>void drainActivations());
+  }
 }
 async function exportDialog(groups: string[] = []) {
   if (!allPages().length) return;
@@ -1382,7 +1386,11 @@ shell();
 render();
 if(settingsInfo?.warning)toast(s('settingsError'),true);
 if (isTauri()) {
-  state=await call({op:'state'});render();
+  state=await call({op:'state'});
+  await getCurrentWindow().onDragDropEvent((e) => {
+    if(e.payload.type==='drop'){droppedFiles.push(...e.payload.paths);void drainActivations();}
+  });
+  render();
   startMergeInbox({dialog,close:closeDialog,work,call,change:async request=>{if(state.document.mode==='view'&&!await switchMode('edit'))return false;return change(request);},notice:toast,busy:()=>busy});
   await listen('activation-available',()=>{void drainActivations();});
   await listen<{ message: string; percent: number }>("job-progress", (e) => {
@@ -1392,9 +1400,6 @@ if (isTauri()) {
   await listen<string>("recovery-warning", (e) =>
     toast(t("ui096", { p0: e.payload }), true),
   );
-  await getCurrentWindow().onDragDropEvent((e) => {
-    if(e.payload.type==='drop'){droppedFiles.push(...e.payload.paths);void drainActivations();}
-  });
   await getCurrentWindow().onCloseRequested(async (e) => {
     if (busy||documentWorkflowDepth||nativeDialogDepth) {
       e.preventDefault();

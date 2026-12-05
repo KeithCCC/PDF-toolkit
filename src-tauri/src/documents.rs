@@ -198,7 +198,7 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             Ok(Some(json!(uri(png))))
         }
         "reader_page_content" => {
-            let gid = field(v, "groupId")?;
+            let gid = v["groupId"].as_str().unwrap_or(&s.document.active_group);
             let group = s
                 .project
                 .groups

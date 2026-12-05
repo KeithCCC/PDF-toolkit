@@ -24,6 +24,13 @@ try {
  await evaluate("document.querySelector('[data-action=toggle-mode]').click()");await wait("document.querySelector('.app-shell').dataset.mode==='edit'");
  await evaluate("document.querySelector('[data-action=edit-text]').click()");await wait("document.querySelector('#dialog').open && document.querySelectorAll('.text-region').length>=2");
  await evaluate("[...document.querySelectorAll('.text-region')].find(b=>!b.disabled).click()");await wait("!document.querySelector('#text-controls').disabled");
+ await evaluate("const input=document.querySelector('#text-content');input.focus();input.select()");
+ await send('Input.imeSetComposition',{text:'にほんご',selectionStart:4,selectionEnd:4});
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});
+ await send('Input.dispatchKeyEvent',{type:'keyUp',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});
+ assert.ok(await evaluate("document.querySelector('#dialog').open && document.querySelector('#text-content').value.includes('にほんご')"),'Save interrupted Japanese composition');
+ await send('Input.insertText',{text:'日本語'});
+ assert.ok(await evaluate("document.querySelector('#text-content').value.includes('日本語')"),'Japanese IME commit was lost');
  await evaluate("document.querySelector('#text-font').value='Helvetica';document.querySelector('#text-font').dispatchEvent(new Event('change'));document.querySelector('#text-content').value='Close keeps this draft';document.querySelector('#text-width').value='400';document.querySelector('#text-height').value='100';document.querySelector('#dialog [data-action=close-dialog]').click()");
  await wait("!document.querySelector('#dialog').open");await evaluate("new Promise(requestAnimationFrame)");
  await new Promise(r=>setTimeout(r,200));const after=await stateSnapshot();
@@ -39,6 +46,6 @@ try {
  await evaluate("document.querySelector('#text-discard-input').click()");
  await wait("!document.querySelector('#dialog').open");await evaluate("new Promise(requestAnimationFrame)");
  await evaluate("document.querySelector('[data-action=save-pdf]').click()");await wait("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>!s.dirty).catch(()=>false)");
- const report={passed:true,checks:['close commits valid draft','selection commits prior draft','invalid draft blocks close','Escape preserves invalid draft until explicit discard']};
+ const report={passed:true,checks:['Ctrl+S preserves in-progress Japanese composition','Japanese composition commits to the editor','close commits valid draft','selection commits prior draft','invalid draft blocks close','Escape preserves invalid draft until explicit discard']};
  writeFileSync(path.join(output,'draft-report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{ws.close();}
