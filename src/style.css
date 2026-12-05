@@ -804,7 +804,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .text-page {position:relative;width:100%;background:white;box-shadow:0 2px 8px #0002}
 .text-page>img {display:block;width:100%;height:100%;pointer-events:none;user-select:none}
 #text-regions {position:absolute;inset:0}
-.text-page[data-tool="add"] {cursor:crosshair}
+.text-page {cursor:text}
 .text-region {position:absolute;padding:0;min-width:0;border-radius:0;background:#2684ff08;border:1px dashed #2684ff80;cursor:text}
 .text-region:hover,.text-region.selected {border:2px solid #2684ff;background:#2684ff18}
 .text-region.selected {cursor:move}
@@ -893,7 +893,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .app-shell[data-focus="true"] .file-tabs {display:none}
 
 .mode-switch {display:inline-flex;align-items:center;flex:none;gap:2px;padding:2px;border:1px solid var(--border);border-radius:6px;background:var(--pane-bg)}
-.mode-switch .text-tool-pair {display:inline-flex;gap:2px;border-inline:1px solid var(--border);padding-inline:2px}
 .mode-switch button {white-space:nowrap;border:1px solid transparent;background:transparent;padding:4px 7px;font-size:13px;min-height:30px}
 .mode-switch button[aria-pressed="true"] {background:var(--active-bg);border-color:var(--accent);font-weight:600}
 #dialog.text-workspace {box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;border-radius:0}
@@ -902,7 +901,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .text-page-heading {display:flex;align-items:baseline;flex-wrap:wrap;gap:12px}
 .text-workspace .hint {margin:0}
 .text-workspace .text-editor-layout {flex:1;min-height:180px;max-height:none}
-.text-page[data-tool="add"] .text-region:not(.selected) {pointer-events:none}
 @media (max-width:650px) {.text-workspace .text-editor-layout {grid-template-columns:minmax(0,1fr) minmax(145px,35%);gap:6px}}
 #pdf-save-status { flex: none; color: var(--text); font-weight: 600; font-size: 12px; }
 #pdf-save-status:empty { display:none; }

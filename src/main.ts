@@ -131,7 +131,7 @@ function toast(message: string, error = false) {
 function shell() {
   document.querySelector("#app")!.innerHTML =
     t("ui000", { p0: localStorage.getItem("theme") ?? "light", p1: btn("open-project", t("ui001")), p2: btn("save-project", t("ui002"), "save"), p3: btn("help", t("ui003")), p4: btn("import", t("ui004"), "plus"), p5: btn("office", t("ui005"), "file"), p6: btn("merge-inbox", t("ui006"), "file", true), p7: btn("export", t("ui007"), "export"), p8: btn("cancel", t("ui008")) });
-  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('view-mode',f('view'))}${btn('organize-pages',f('organize'))}${btn('edit-text',f('editText'))}${btn('add-text',f('addText'))}${btn('open-pending',f('pending'))}`);
+  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('view-mode',f('view'))}${btn('organize-pages',f('organize'))}${btn('edit-text',f('editText'))}${btn('open-pending',f('pending'))}`);
   document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
   compactToolbar();
   document.querySelector('header')!.insertAdjacentHTML('afterbegin',`<nav id="document-tabs" class="file-tabs" role="tablist" aria-label="${r('files')}"></nav>`);
@@ -207,7 +207,7 @@ function shell() {
 function compactToolbar() {
   const toolbar=$('.primary-toolbar');
   const take=(name:string)=>document.querySelector<HTMLElement>(`[data-action="${name}"]`)!;
-  const open=take('open-pdf'),save=take('save-pdf'),view=take('view-mode'),organize=take('organize-pages'),edit=take('edit-text'),add=take('add-text');
+  const open=take('open-pdf'),save=take('save-pdf'),view=take('view-mode'),organize=take('organize-pages'),edit=take('edit-text');
   const commands=['save-pdf-as','open-pending','open-project','save-project','import','office','merge-inbox','export','help','settings'].map(take);
   const theme=$<HTMLSelectElement>('#theme');
   toolbar.innerHTML=`<button id="toggle-reader-nav" data-action="reader-nav" aria-controls="reader-navigation" aria-label="${r('navigation')}" title="${r('navigation')}">☰</button><span id="reader-file-name" class="reader-file-name"></span><div id="reader-controls-host"></div><button id="focus-reading" data-action="focus-reading" title="${r('focus')}" aria-label="${r('focus')}">⛶</button><details id="app-menu"><summary aria-label="${r('more')}" title="${r('more')}">⋯</summary><div class="app-menu-body"><label id="document-switch">${r('documents')}<select id="reader-document"></select></label><div id="app-menu-commands"></div><label id="reader-theme-label">${r('theme')}</label></div></details>`;
@@ -215,11 +215,7 @@ function compactToolbar() {
   const modes=document.createElement('div');
   modes.className='mode-switch';
   modes.setAttribute('role','group');
-  const textTools=document.createElement('span');
-  textTools.className='text-tool-pair';
-  textTools.setAttribute('role','group');
-  textTools.append(edit,add);
-  modes.append(view,textTools,organize);
+  modes.append(view,edit,organize);
   toolbar.insertBefore(modes,title);
   modes.insertAdjacentHTML('afterend','<output id="pdf-save-status" role="status"></output>');
   toolbar.insertBefore($('#toggle-reader-nav'),title);
@@ -399,13 +395,12 @@ function render() {
   $<HTMLSelectElement>('#reader-document').innerHTML=state.project.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===activeGroup?'selected':''}>${esc(g.name)}</option>`).join('');
   $('.app-shell').dataset.workspace=textPage?'text':state.document.mode==='view'?'view':'organize';
   $('.brand span').textContent=f(textPage?'editText':state.document.mode==='view'?'view':'organize');
-  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'view-mode':f('view'),'organize-pages':f('organize'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
-  for(const action of ['save-pdf','save-pdf-as','edit-text','add-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || ((action==='edit-text'||action==='add-text')&&(!group?.pages.length||!state.document.capabilities.modify_text));}
+  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'view-mode':f('view'),'organize-pages':f('organize'),'edit-text':f('editText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
+  for(const action of ['save-pdf','save-pdf-as','edit-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || (action==='edit-text'&&(!group?.pages.length||!state.document.capabilities.modify_text));}
   $('.primary-toolbar .mode-switch').setAttribute('aria-label',f('documentModes'));
-  $('.primary-toolbar .text-tool-pair').setAttribute('aria-label',f('textEditing'));
   const canOrganize = state.document.capabilities.assemble || state.document.capabilities.annotate || !allPages().length;
   $<HTMLButtonElement>('[data-action="organize-pages"]').disabled=!canOrganize;
-  for(const [action,active] of [['view-mode',state.document.mode==='view'],['organize-pages',state.document.mode==='edit' && !textPage]] as const){
+  for(const [action,active] of [['view-mode',state.document.mode==='view'],['edit-text',!!textPage],['organize-pages',state.document.mode==='edit' && !textPage]] as const){
     $("[data-action="+action+"]").setAttribute('aria-pressed',String(active));
   }
   if(textPage){
@@ -1004,7 +999,7 @@ async function exportDialog(groups: string[] = []) {
     }
   };
 }
-async function editPageText(page: Page, tool: 'add'|'edit', back?: () => void) {
+async function editPageText(page: Page, back?: () => void) {
   if(textPage || !state.document.capabilities.modify_text)return;
   const origin=state.document.mode;
   const group=state.project.groups.find(g=>g.pages.some(p=>p.id===page.id));
@@ -1038,7 +1033,7 @@ async function editPageText(page: Page, tool: 'add'|'edit', back?: () => void) {
     anchor=page.id;
     if(origin==='edit')render();
     const editor=await openTextEditor({
-      page,tool,pageNumber:index+1,pageCount:group.pages.length,
+      page,pageNumber:index+1,pageCount:group.pages.length,
       canOrganize:state.document.capabilities.assemble || state.document.capabilities.annotate,
       call,change,dialog,notice:toast,
       navigate(mode){destination=mode;returnToPreview=false;},
@@ -1090,7 +1085,7 @@ async function preview(id: string) {
       const closed=new Promise<void>(resolve=>previewDialog.addEventListener('close',()=>resolve(),{once:true}));
       closeDialog();
       await closed;
-      try {await editPageText(p,'edit',()=>void preview(id));}
+      try {await editPageText(p,()=>void preview(id));}
       catch(error){toast(String(error),true);await preview(id);}
     };
     previewDialog.querySelector('.dialog-title')!.after(tools);
@@ -1314,14 +1309,13 @@ async function action(name: string, el: HTMLElement) {
     }
     case 'organize-pages': await switchMode('edit'); break;
     case 'open-pending': await drainActivations(); break;
-    case 'edit-text':
-    case 'add-text': {
+    case 'edit-text': {
       const group=state.project.groups.find(g=>g.id===activeGroup);
       reader?.rememberPosition();
       const page=state.document.mode==='view'
         ? group?.pages[readerSessions.get(readerKey())?.position.page??0]
         : group?.pages.find(p=>p.id===anchor && selected.has(p.id)) ?? group?.pages.find(p=>selected.has(p.id)) ?? group?.pages[0];
-      if(page)await editPageText(page,name==='add-text'?'add':'edit');
+      if(page)await editPageText(page);
       break;
     }
     case "insert-pages":

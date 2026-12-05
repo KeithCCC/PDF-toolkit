@@ -1,8 +1,8 @@
 # Select a synthetic fixture in the isolated reader's native Windows Open dialog.
-param([Parameter(Mandatory)][string]$Fixture)
+param([Parameter(Mandatory)][string]$Fixture,[ValidateSet('reader','viewer')][string]$Suite='reader')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$output=Join-Path (Split-Path -Parent $PSScriptRoot) 'output/verification/reader'
+$output=Join-Path (Split-Path -Parent $PSScriptRoot) "output/verification/$Suite"
 $exe=(Resolve-Path -LiteralPath (Join-Path $output 'app/pdf-toolkit.exe')).Path
 $pdf=(Resolve-Path -LiteralPath (Join-Path $output $Fixture)).Path
 if ((Split-Path -Parent $pdf) -ne $output -or [IO.Path]::GetExtension($pdf) -ne '.pdf') {throw 'Expected a PDF in the synthetic fixture directory'}

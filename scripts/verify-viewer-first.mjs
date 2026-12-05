@@ -184,9 +184,13 @@ try{
   await wait(`${mode}==='edit'`);
   assert.equal(await evaluate(`document.querySelector('${modeButton}').getBoundingClientRect().left`),modeX);
   assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'ページを整理':'Organize pages');
-  await click('[data-action=add-text]');
+  await click('[data-action=edit-text]');
   await wait("document.querySelector('.text-page') && document.querySelector('#text-page-image')?.src");
-  assert.equal(await evaluate("document.querySelector('#text-add-tool').getAttribute('aria-pressed')"),'true');
+  const modes=locale==='ja'?['閲覧','文字を編集','ページを整理']:['View','Edit text','Organize pages'];
+  for(const selector of ['.primary-toolbar .mode-switch','#dialog .mode-switch']){
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('${selector} button')].map(button=>button.textContent)`),modes);
+  }
+  assert.equal(await evaluate("document.querySelector('#text-edit-mode').getAttribute('aria-pressed')"),'true');
   await evaluate(`(()=>{
     const surface=document.querySelector('.text-page'), r=surface.getBoundingClientRect();
     surface.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.x+60,clientY:r.y+60}));

@@ -37,8 +37,7 @@ try {
  await click('.text-region[aria-label="Koharu native text"]');
  await evaluate(`document.querySelector('#text-content').value='Edited from Koharu';document.querySelector('#text-font').value='Helvetica';document.querySelector('#text-font').dispatchEvent(new Event('change'));document.querySelector('#text-size').value='24';document.querySelector('#text-width').value='350';document.querySelector('#text-height').value='80';document.querySelector('#text-bold').click();document.querySelector('#text-italic').click();document.querySelector('#text-editor-form').requestSubmit()`);
  await wait(`${stateExpr}.then(s=>s&&s.project.groups[0].pages[0].text_edits.replacements.length===1)`,'native text edit applied');
- await wait("document.querySelector('#text-controls').disabled");await screenshot('02-native-text-edit.png');await click('#dialog [data-action="close-dialog"]');
- await click('[data-action="add-text"]');await wait("document.querySelector('#dialog').open && document.querySelector('.text-page')?.dataset.tool==='add' && document.querySelector('#text-page-image')?.naturalWidth>0 && document.querySelectorAll('.text-region').length>0");
+ await wait("document.querySelector('#text-controls').disabled");await screenshot('02-native-text-edit.png');
  await evaluate('new Promise(requestAnimationFrame)');
  const point=await evaluate("(()=>{const r=document.querySelector('.text-page').getBoundingClientRect();return {x:r.left+r.width*.2,y:r.top+r.height*.4}})()");
  await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
