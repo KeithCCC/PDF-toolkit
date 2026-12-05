@@ -186,6 +186,53 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             };
             Ok(Some(json!(uri(png))))
         }
+        "search_document_pages" => {
+            let gid = field(v, "groupId")?;
+            let group = s
+                .project
+                .groups
+                .iter()
+                .find(|g| g.id == gid)
+                .context("No active document")?;
+            let query = field(v, "query")?.trim();
+            anyhow::ensure!(
+                !query.is_empty() && query.encode_utf16().count() <= 256 && !query.contains('\0'),
+                "Invalid search query"
+            );
+            let start = v["start"].as_u64().unwrap_or(0) as usize;
+            let end = start.saturating_add(16).min(group.pages.len());
+            let pages = group.pages.get(start..end).context("Page out of range")?;
+            let mut matches = Vec::new();
+            let has_edits = |p: &model::Page| {
+                !p.text_edits.boxes.is_empty() || !p.text_edits.replacements.is_empty()
+            };
+            for batch in
+                pages.chunk_by(|a, b| a.source == b.source && !has_edits(a) && !has_edits(b))
+            {
+                let page = &batch[0];
+                let source = s.sources.get(&page.source).context("Missing source")?;
+                let edited = if has_edits(page) {
+                    Some(e.apply_page_text_edits(source, page.index, &page.text_edits)?)
+                } else {
+                    None
+                };
+                let limit = 2001 - matches.len();
+                matches.extend(e.search_document_pages(
+                    edited.as_deref().unwrap_or(source),
+                    s.passwords.get(&page.source).map(String::as_str),
+                    batch,
+                    query,
+                    limit,
+                )?);
+                if matches.len() == 2001 {
+                    break;
+                }
+            }
+            Ok(Some(json!({
+                "matches": matches,
+                "nextPage": (end < group.pages.len()).then_some(end),
+            })))
+        }
         "available_fonts" => Ok(Some(json!(pdf_toolkit_core::fonts::available_fonts()?))),
         "inspect_text" => {
             let p = s

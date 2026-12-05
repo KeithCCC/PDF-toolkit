@@ -9,7 +9,8 @@ import pymupdf as pdf
 root = Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser()
 parser.add_argument('--suite',choices=['viewer','reader'],default='viewer')
-output = root / "output" / "verification" / parser.parse_args().suite
+suite = parser.parse_args().suite
+output = root / "output" / "verification" / suite
 output.mkdir(parents=True, exist_ok=True)
 
 doc = pdf.open()
@@ -22,6 +23,21 @@ doc.new_page().insert_text((72, 100), "Second page")
 doc.set_metadata({"title": "Viewer acceptance document"})
 doc.save(output / "日本語 reader input.pdf")
 doc.close()
+
+if suite == "reader":
+    with pdf.open() as doc:
+        font = pdf.Font(fontfile=str(root / "assets/fonts/NotoSansJP.ttf"))
+        for index, count in enumerate((1, 0, 4, 1)):
+            page = doc.new_page(width=595, height=842)
+            for n in range(count):
+                writer = pdf.TextWriter(page.rect)
+                writer.append((100, 100 + n * 45), "東洋", font=font, fontsize=20)
+                writer.write_text(page)
+            if index == 2:
+                page.set_cropbox(pdf.Rect(30, 40, 560, 780))
+                page.set_rotation(90)
+        doc.subset_fonts()
+        doc.save(output / "reader-search.pdf")
 
 doc = pdf.open()
 for index in range(100):

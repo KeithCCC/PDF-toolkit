@@ -1,0 +1,1 @@
+You can now search text in PDFs. Press Ctrl+F while viewing a PDF, type a search term, and press Enter to highlight a match. Use F3 and Shift+F3 to move to the next or previous match. Search supports Japanese text.

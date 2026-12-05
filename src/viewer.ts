@@ -1,10 +1,12 @@
 import {f} from './feature-text';
-import {r} from './reader-labels';
+import {r,searchLabel} from './reader-labels';
 import {fitScale,pageDimensions,currentPageIndex,wheelZoom,zoomScrollOffset,resolveAnchorIndex,type ViewerPosition} from './document';
 
 type Page={id:string;width:number;height:number;rotation:number};
 type Anchor={index:number;fx:number;fy:number;vx:number;vy:number};
-type Context={pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;onError:(error:unknown)=>void};
+type TextMatch = {pageId: string; rectangles: [number, number, number, number][]};
+type SearchBatch = {matches: TextMatch[]; nextPage: number | null};
+type Context={pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;searchPages:(query:string,start:number)=>Promise<SearchBatch>;onError:(error:unknown)=>void};
 
 export function mountViewer(host:HTMLElement,c:Context) {
   let live=true,running=false,generation=0,refreshTimer=0,scrollFrame=0;
@@ -22,6 +24,41 @@ export function mountViewer(host:HTMLElement,c:Context) {
   const fit=controls.querySelector<HTMLSelectElement>('#reader-fit')!;
   scroll.innerHTML=c.pages.map((_,i)=>`<figure class="reader-paper" data-reader-page="${i}"><figcaption>${r('page')} ${i+1}</figcaption></figure>`).join('');
   const figures=[...scroll.querySelectorAll<HTMLElement>('.reader-paper')];
+  const pageIndices = new Map(c.pages.map((page, index) => [page.id, index]));
+  const searchButton = document.createElement('button');
+  searchButton.type = 'button';
+  searchButton.id = 'reader-search-toggle';
+  searchButton.ariaLabel = searchLabel('find');
+  searchButton.title = `${searchLabel('find')} (Ctrl+F)`;
+  searchButton.setAttribute('aria-keyshortcuts', 'Control+F');
+  searchButton.setAttribute('aria-expanded', 'false');
+  searchButton.setAttribute('aria-controls', 'reader-search');
+  searchButton.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>';
+  controls.querySelector('.reader-controls')!.append(searchButton);
+  const searchBar = document.createElement('div');
+  searchBar.id = 'reader-search';
+  searchBar.setAttribute('role', 'search');
+  searchBar.ariaLabel = searchLabel('find');
+  searchBar.hidden = true;
+  searchBar.innerHTML = `
+    <input id="reader-search-query" type="text" maxlength="256" autocomplete="off" aria-label="${searchLabel('query')}" placeholder="${searchLabel('query')}">
+    <button type="button" class="search-submit">${searchLabel('submit')}</button>
+    <button type="button" class="search-prev" aria-label="${searchLabel('previous')}" title="${searchLabel('previous')} (Shift+F3)" disabled>‹</button>
+    <button type="button" class="search-next" aria-label="${searchLabel('next')}" title="${searchLabel('next')} (F3)" disabled>›</button>
+    <output id="reader-search-status" role="status"></output>
+    <button type="button" class="search-close" aria-label="${searchLabel('close')}" title="${searchLabel('close')} (Esc)">×</button>`;
+  host.querySelector('.reader-layout')!.before(searchBar);
+  const searchInput = searchBar.querySelector<HTMLInputElement>('input')!;
+  const searchStatus = searchBar.querySelector<HTMLOutputElement>('output')!;
+  const previousMatch = searchBar.querySelector<HTMLButtonElement>('.search-prev')!;
+  const nextMatch = searchBar.querySelector<HTMLButtonElement>('.search-next')!;
+  let searchGeneration = 0;
+  let runningQuery = '';
+  let completedQuery = '';
+  let matches: TextMatch[] = [];
+  let activeMatch = -1;
+  let truncated = false;
+  let highlights: HTMLElement[] = [];
   let lastViewport={width:0,height:0};
   let remembered:Anchor|undefined;
 
@@ -104,6 +141,108 @@ export function mountViewer(host:HTMLElement,c:Context) {
     index=Math.max(0,Math.min(c.pages.length-1,Math.trunc(index)||0));
     position.page=index;scroll.scrollTop=figures[index].offsetTop;updatePosition();enqueueVisible();
   }
+  function showSearch() {
+    searchBar.hidden = false;
+    searchButton.setAttribute('aria-expanded', 'true');
+    searchInput.focus();
+    searchInput.select();
+  }
+  function clearHighlights() {
+    highlights.forEach(element => element.remove());
+    highlights = [];
+  }
+  function clearSearch() {
+    searchGeneration++;
+    runningQuery = completedQuery = '';
+    matches = [];
+    activeMatch = -1;
+    previousMatch.disabled = nextMatch.disabled = true;
+    searchStatus.value = '';
+    clearHighlights();
+  }
+  function closeSearch() {
+    if (searchBar.hidden) return false;
+    clearSearch();
+    searchBar.hidden = true;
+    searchButton.setAttribute('aria-expanded', 'false');
+    if (searchButton.getClientRects().length) searchButton.focus();
+    else scroll.focus();
+    return true;
+  }
+  function moveMatch(direction: number) {
+    if (!matches.length) return;
+    activeMatch = (activeMatch + direction + matches.length) % matches.length;
+    const match = matches[activeMatch];
+    const index = pageIndices.get(match.pageId)!;
+    clearHighlights();
+    highlights = match.rectangles.map(([left, top, width, height]) => {
+      const marker = document.createElement('span');
+      marker.className = 'reader-search-highlight';
+      marker.ariaHidden = 'true';
+      marker.style.left = `${left * 100}%`;
+      marker.style.top = `${top * 100}%`;
+      marker.style.width = `${width * 100}%`;
+      marker.style.height = `${height * 100}%`;
+      return marker;
+    });
+    figures[index].append(...highlights);
+    const [left, top, width, height] = match.rectangles[0];
+    restore({index, fx: left + width / 2, fy: top + height / 2, vx: .5, vy: .4});
+    updatePosition();
+    enqueueVisible();
+    searchStatus.value = `${activeMatch + 1} / ${matches.length}${truncated ? '+' : ''}`;
+  }
+  async function findMatch(direction = 1) {
+    const query = searchInput.value.trim();
+    if (!query || query === runningQuery) return;
+    if (query === completedQuery) {
+      moveMatch(direction);
+      return;
+    }
+
+    const ticket = ++searchGeneration;
+    runningQuery = query;
+    searchStatus.value = searchLabel('pending');
+    const found: TextMatch[] = [];
+    const maxMatches = 2000;
+    try {
+      for (let start: number | null = 0; start !== null;) {
+        const batch = await c.searchPages(query, start);
+        if (!live || ticket !== searchGeneration) return;
+        found.push(...batch.matches);
+        if (found.length > maxMatches) break;
+        start = batch.nextPage;
+      }
+      completedQuery = query;
+      matches = found.slice(0, maxMatches);
+      truncated = found.length > maxMatches;
+      previousMatch.disabled = nextMatch.disabled = matches.length === 0;
+      if (matches.length) {
+        activeMatch = direction < 0 ? 0 : -1;
+        moveMatch(direction);
+      } else {
+        searchStatus.value = searchLabel('empty');
+      }
+    } catch (error) {
+      if (live && ticket === searchGeneration) {
+        searchStatus.value = searchLabel('failed');
+        c.onError(error);
+      }
+    } finally {
+      if (ticket === searchGeneration) runningQuery = '';
+    }
+  }
+  searchButton.onclick = showSearch;
+  searchInput.oninput = clearSearch;
+  searchInput.onkeydown = event => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    void findMatch(event.shiftKey ? -1 : 1);
+  };
+  searchBar.querySelector<HTMLButtonElement>('.search-submit')!.onclick = () => void findMatch();
+  searchBar.querySelector<HTMLButtonElement>('.search-close')!.onclick = closeSearch;
+  previousMatch.onclick = () => moveMatch(-1);
+  nextMatch.onclick = () => moveMatch(1);
   controls.querySelector('#reader-prev')!.addEventListener('click',()=>go(position.page-1));
   controls.querySelector('#reader-next')!.addEventListener('click',()=>go(position.page+1));
   pageInput.onchange=()=>go(Number(pageInput.value)-1);
@@ -122,6 +261,12 @@ export function mountViewer(host:HTMLElement,c:Context) {
   if(!initialAnchor)go(initialPage);
   resize.observe(scroll);enqueueVisible();
   return {
+    showSearch,
+    closeSearch,
+    findMatch(direction: number) {
+      if (searchBar.hidden) showSearch();
+      void findMatch(direction);
+    },
     refreshLayout(change?:()=>void){const anchor=capture();change?.();layout(anchor);},
     setNavigationVisible(visible:boolean){const anchor=capture();navigation.hidden=!visible;layout(anchor);},
     dispose(){if(!live)return;updatePosition();live=false;generation++;pending.clear();clearTimeout(refreshTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();scroll.removeEventListener('wheel',wheel);scroll.onscroll=null;scroll.onkeydown=null;controls.replaceChildren();}

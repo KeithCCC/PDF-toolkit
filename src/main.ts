@@ -51,7 +51,7 @@ type Snapshot = {
   document:DocumentState;dirtyGroups:string[];projectDirty:boolean;protected:boolean;signed:boolean;
 };
 const emptyDocument:DocumentState={mode:'view',active_group:'',capabilities:{view:true,copy_text:true,assemble:true,annotate:true,modify_text:true},outputs:{},project_path:null};
-let reader:{dispose:()=>void;setNavigationVisible:(visible:boolean)=>void;refreshLayout:(change?:()=>void)=>void}|null=null;
+let reader: ReturnType<typeof mountViewer> | null = null;
 let readerNavigation=localStorage.getItem('koharu-reader-navigation')!=='false';
 let focusReading=false;let noticeTimer=0;
 const readerPositions=new Map<string,ViewerPosition>();
@@ -158,6 +158,23 @@ function shell() {
   });
   document.addEventListener('pointerdown',event=>{const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open&&!menu.contains(event.target as Node))menu.open=false;});
   document.addEventListener("keydown", (e) => {
+    const dialogOpen = $<HTMLDialogElement>('#dialog').open;
+    if (reader && !dialogOpen && !e.isComposing) {
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        reader.showSearch();
+        return;
+      }
+      if (!e.ctrlKey && !e.altKey && e.key === 'F3') {
+        e.preventDefault();
+        reader.findMatch(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.key === 'Escape' && reader.closeSearch()) {
+        e.preventDefault();
+        return;
+      }
+    }
     if(!documentWorkflowDepth&&!nativeDialogDepth&&!$<HTMLDialogElement>('#dialog').open&&e.ctrlKey&&e.key==='Tab'&&state.tabs.length>1){e.preventDefault();const index=state.tabs.findIndex(t=>t.id===state.activeTab);void selectFileTab(state.tabs[(index+(e.shiftKey?-1:1)+state.tabs.length)%state.tabs.length].id,true);return;}
     if(!documentWorkflowDepth&&!nativeDialogDepth&&!$<HTMLDialogElement>('#dialog').open&&e.ctrlKey&&e.key.toLowerCase()==='w'&&state.tabs.length){e.preventDefault();void closeFileTab(state.activeTab);return;}
     if(e.key==='Escape'&&!$<HTMLDialogElement>('#dialog').open){
@@ -361,7 +378,22 @@ function render() {
     $('#sidebar').innerHTML=state.project.groups.map(g=>`<button data-action="group" data-id="${esc(g.id)}" class="${g.id===activeGroup?'active':''}">${esc(g.name)} <small>${g.pages.length}</small></button>`).join('');
     const group=state.project.groups.find(g=>g.id===activeGroup);
     if(!group?.pages.length)$('#main').innerHTML=`<div class="reader-empty">${icon('file')}<h1>Koharu PDF</h1><p>${f('read')}</p>${btn('open-pdf',f('open'),'file')}</div>`;
-    else {let position=readerPositions.get(group.id);if(!position){position={page:0,zoom:1,fit:'width'};readerPositions.set(group.id,position);}reader=mountViewer($('#main'),{pages:group.pages,position,renderPage:(index,width)=>call({op:'render_document_page',groupId:group.id,index,width}),controlsHost:$('#reader-controls-host'),navigationVisible:readerNavigation,onError:error=>toast(String(error),true)});}
+    else {
+      let position = readerPositions.get(group.id);
+      if (!position) {
+        position = {page: 0, zoom: 1, fit: 'width'};
+        readerPositions.set(group.id, position);
+      }
+      reader = mountViewer($('#main'), {
+        pages: group.pages,
+        position,
+        renderPage: (index, width) => call({op: 'render_document_page', groupId: group.id, index, width}),
+        searchPages: (query, start) => call({op: 'search_document_pages', groupId: group.id, query, start}),
+        controlsHost: $('#reader-controls-host'),
+        navigationVisible: readerNavigation,
+        onError: error => toast(String(error), true),
+      });
+    }
     selection();return;
   }
   $("#sidebar").innerHTML =

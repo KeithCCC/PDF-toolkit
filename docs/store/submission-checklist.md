@@ -15,7 +15,7 @@
 - App category, age rating/questionnaire and any regulatory declarations
 
 ## Release gates
-- Prepared update: app 1.1.0, MSIX 1.1.0.0; confirm no equal/newer Partner Center package exists. See [1.1.0 upload kit](1.1.0/UPLOAD.md).
+- Prepared update: app 1.1.1, MSIX 1.1.1.0. Confirm the current package version in Partner Center. See [1.1.1 upload instructions](1.1.1/UPLOAD.md).
 - Final artifact path/bytes/SHA256 from output/msix/Store/artifact.json
 - Signed test install, launch, real Explorer 2/20/100 selection
 - Update, uninstall, reinstall, NSIS coexistence and migration

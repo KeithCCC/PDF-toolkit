@@ -768,6 +768,27 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .reader-empty>svg {width:76px;height:76px;opacity:.6}
 .reader-empty h1,.reader-empty p {margin:0}
 .pdf-viewer {height:100%;display:flex;flex-direction:column;min-height:0}
+#reader-search-toggle svg {display:block}
+#reader-search {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+  padding:6px 12px;
+  background:var(--bar-bg);
+  border-bottom:1px solid var(--border);
+}
+#reader-search[hidden] {display:none}
+#reader-search-query {width:min(16rem, 100%);padding:5px 8px}
+#reader-search button {padding:4px 8px;min-width:30px}
+#reader-search-status {min-width:4rem;font-variant-numeric:tabular-nums}
+.reader-search-highlight {
+  position:absolute;
+  z-index:1;
+  background:#ffc40065;
+  outline:1px solid #995700;
+  pointer-events:none;
+}
 .reader-controls {display:flex;gap:8px;align-items:center;padding:10px 14px;flex-shrink:0;border-bottom:1px solid var(--border);background:var(--bar-bg);flex-wrap:wrap}
 .reader-controls label {display:flex;align-items:center;gap:6px;white-space:nowrap}
 .reader-controls input {width:65px;padding:6px}

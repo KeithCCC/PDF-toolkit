@@ -17,7 +17,75 @@ pub(crate) fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>> {
 pub struct Engine {
     pub(crate) pdfium: Pdfium,
 }
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextMatch {
+    page_id: String,
+    // Left, top, width and height as fractions of the rendered page.
+    rectangles: Vec<[f32; 4]>,
+}
+
+fn render_rotation(degrees: i32) -> PdfPageRenderRotation {
+    match degrees {
+        90 => PdfPageRenderRotation::Degrees90,
+        180 => PdfPageRenderRotation::Degrees180,
+        270 => PdfPageRenderRotation::Degrees270,
+        _ => PdfPageRenderRotation::None,
+    }
+}
+
 impl Engine {
+    pub fn search_document_pages(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        pages: &[Page],
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<TextMatch>> {
+        let _guard = operation_lock()?;
+        let document = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        // Map to a square coordinate space without allocating a bitmap.
+        const EXTENT: i32 = 10_000;
+        let config = PdfRenderConfig::new().set_fixed_size(EXTENT, EXTENT);
+        let fraction = |px: i32| px.clamp(0, EXTENT) as f32 / EXTENT as f32;
+        let mut matches = Vec::new();
+        for item in pages {
+            let mut page = document.pages().get(item.index as i32)?;
+            let rotation = render_rotation(item.rotation);
+            if page.rotation()? != rotation {
+                page.set_rotation(rotation);
+            }
+            let text = page.text()?;
+            let search = text.search(query, &PdfSearchOptions::new())?;
+            while let Some(result) = search.find_next() {
+                let mut rectangles = Vec::new();
+                for segment in result.iter() {
+                    let bounds = segment.bounds();
+                    let (x1, y1) = page.points_to_pixels(bounds.left(), bounds.top(), &config)?;
+                    let (x2, y2) =
+                        page.points_to_pixels(bounds.right(), bounds.bottom(), &config)?;
+                    let (left, top) = (fraction(x1.min(x2)), fraction(y1.min(y2)));
+                    let (right, bottom) = (fraction(x1.max(x2)), fraction(y1.max(y2)));
+                    if right > left && bottom > top {
+                        rectangles.push([left, top, right - left, bottom - top]);
+                    }
+                }
+                if !rectangles.is_empty() {
+                    matches.push(TextMatch {
+                        page_id: item.id.clone(),
+                        rectangles,
+                    });
+                    if matches.len() >= limit {
+                        return Ok(matches);
+                    }
+                }
+            }
+        }
+        Ok(matches)
+    }
+
     pub fn inspect_document(
         &self,
         bytes: &[u8],
@@ -355,12 +423,9 @@ impl Engine {
             let source = self.pdfium.load_pdf_from_byte_slice(bytes, None)?;
             out.pages_mut()
                 .copy_page_from_document(&source, p.index as i32, n as i32)?;
-            out.pages().get(n as i32)?.set_rotation(match p.rotation {
-                90 => PdfPageRenderRotation::Degrees90,
-                180 => PdfPageRenderRotation::Degrees180,
-                270 => PdfPageRenderRotation::Degrees270,
-                _ => PdfPageRenderRotation::None,
-            });
+            out.pages()
+                .get(n as i32)?
+                .set_rotation(render_rotation(p.rotation));
         }
         let mut doc = Document::load_mem(&out.save_to_bytes()?)?;
         let page_ids: Vec<_> = doc.get_pages().values().copied().collect();

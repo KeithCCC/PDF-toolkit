@@ -19,8 +19,12 @@ try {
  $env:KOHARU_TEST_SUITE='reader'
  & python scripts/create-viewer-fixtures.py --suite reader
  if($LASTEXITCODE){throw 'Synthetic input generation failed (requires PyMuPDF)'}
+ $searchFixture=Join-Path $root 'output/verification/reader/reader-search.pdf'
+ & "$PSScriptRoot/start-reader-test.ps1" -Build:$Build -ResetSyntheticSession -EnableDiagnostics -PdfPath $searchFixture
+ Wait-Reader
+ Invoke-ReaderCheck 'verify-reader-search.mjs' @('--synthetic')
  $fixture=(Get-ChildItem -LiteralPath (Join-Path $root 'output/verification/reader') -Filter '*reader input.pdf' -File).FullName
- & "$PSScriptRoot/start-reader-test.ps1" -Build:$Build -ResetSyntheticSession -EnableDiagnostics -PdfPath $fixture
+ & "$PSScriptRoot/start-reader-test.ps1" -ResetSyntheticSession -EnableDiagnostics -PdfPath $fixture
  Wait-Reader
  foreach($check in @('verify-viewer-text-save.mjs','verify-text-drafts.mjs','verify-font-recovery.mjs','verify-reader-stress.mjs','verify-compact-reader.mjs','verify-reader-edges.mjs')) {Invoke-ReaderCheck $check}
  # Earlier save checks intentionally alter the synthetic input; restore it for tab assertions.
