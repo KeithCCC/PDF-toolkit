@@ -758,9 +758,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 /* Reader and text tools share Koharu's existing theme variables. */
 .app-shell[data-mode="view"] #edit-toolbar,
 .app-shell[data-mode="view"] [data-action="import"],
-.app-shell[data-mode="view"] [data-action="office"],
-.app-shell[data-mode="view"] [data-action="edit-text"],
-.app-shell[data-mode="view"] [data-action="add-text"] {display:none}
+.app-shell[data-mode="view"] [data-action="office"] {display:none}
 .primary-toolbar {flex-wrap:wrap}
 [data-action="open-pending"][hidden] {display:none}
 .app-shell[data-mode="view"] #main {padding:0;overflow:hidden;min-width:0}
@@ -877,6 +875,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .app-shell[data-focus="true"] header,.app-shell[data-focus="true"] .reader-thumbnails {display:none}
 .app-shell[data-focus="true"] #exit-reading {display:inline-flex}
 @media(max-width:1100px) {.reader-file-name {max-width:120px}.reader-page-label {display:none}.primary-toolbar>[data-action="open-pdf"] span,.primary-toolbar>[data-action="save-pdf"] span {display:none}}
+@media (min-width:901px) and (max-width:1100px) {
+  .reader-file-name {display:none}
+  .mode-switch button {padding-inline:5px}
+  .primary-toolbar {gap:3px}
+}
 @media(max-width:950px) {.reader-file-name {max-width:80px}.primary-toolbar {gap:4px}#reader-controls-host .reader-controls {gap:3px}}
 
 /* Independent file tabs stay compact and scroll horizontally rather than wrap. */
@@ -889,9 +892,20 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .file-tab.active .file-tab-select {font-weight:600}
 .app-shell[data-focus="true"] .file-tabs {display:none}
 
-.primary-toolbar > [data-action="toggle-mode"] { width: 130px; }
+.mode-switch {display:inline-flex;align-items:center;flex:none;gap:2px;padding:2px;border:1px solid var(--border);border-radius:6px;background:var(--pane-bg)}
+.mode-switch .text-tool-pair {display:inline-flex;gap:2px;border-inline:1px solid var(--border);padding-inline:2px}
+.mode-switch button {white-space:nowrap;border:1px solid transparent;background:transparent;padding:4px 7px;font-size:13px;min-height:30px}
+.mode-switch button[aria-pressed="true"] {background:var(--active-bg);border-color:var(--accent);font-weight:600}
+#dialog.text-workspace {box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;border-radius:0}
+#dialog.text-workspace[open] {display:flex;flex-direction:column;gap:6px;overflow:auto}
+.text-workspace .text-tools {align-self:flex-start;margin:0}
+.text-page-heading {display:flex;align-items:baseline;flex-wrap:wrap;gap:12px}
+.text-workspace .hint {margin:0}
+.text-workspace .text-editor-layout {flex:1;min-height:180px;max-height:none}
+.text-page[data-tool="add"] .text-region:not(.selected) {pointer-events:none}
+@media (max-width:650px) {.text-workspace .text-editor-layout {grid-template-columns:minmax(0,1fr) minmax(145px,35%);gap:6px}}
 #pdf-save-status { flex: none; color: var(--text); font-weight: 600; font-size: 12px; }
-#pdf-save-status { min-width: 76px; }
+#pdf-save-status:empty { display:none; }
 .selection-summary { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reader-paper { container-type: size; min-width: 0; }
 .reader-paper figcaption { user-select: none; pointer-events: none; }
@@ -903,7 +917,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .text-tools [aria-pressed="true"] { background: var(--active-bg); border-color: var(--focus-ring); }
 .text-draft-actions { position: sticky; bottom: 0; z-index: 2; background: var(--bar-bg); padding-block: 8px; }
 
-@media (max-width: 850px) {
+@media (max-width: 900px) {
   .primary-toolbar { height: auto; min-height: 48px; flex-wrap: wrap; }
   #reader-controls-host { order: 1; flex: 1 1 100%; }
 }

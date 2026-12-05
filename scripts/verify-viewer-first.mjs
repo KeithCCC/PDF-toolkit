@@ -131,9 +131,9 @@ try{
   const injected=await send('Page.addScriptToEvaluateOnNewDocument',{source:`(${mock})(${JSON.stringify(locale)},true)`});
   await send('Page.navigate',{url});
   await wait('document.querySelectorAll(".reader-paper").length===100');
-  const modeButton='[data-action=toggle-mode]';
+  const modeButton='[data-action=organize-pages]';
   const modeX=await evaluate(`document.querySelector('${modeButton}').getBoundingClientRect().left`);
-  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'PDFを編集':'Edit PDF');
+  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'ページを整理':'Organize pages');
   await evaluate(`${ready}.focus()`);
   const before=await evaluate(position);
   await key('PageDown','PageDown',34);
@@ -183,7 +183,7 @@ try{
   await click(modeButton);
   await wait(`${mode}==='edit'`);
   assert.equal(await evaluate(`document.querySelector('${modeButton}').getBoundingClientRect().left`),modeX);
-  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'閲覧に戻る':'Return to reading');
+  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'ページを整理':'Organize pages');
   await click('[data-action=add-text]');
   await wait("document.querySelector('.text-page') && document.querySelector('#text-page-image')?.src");
   assert.equal(await evaluate("document.querySelector('#text-add-tool').getAttribute('aria-pressed')"),'true');
@@ -201,7 +201,7 @@ try{
   assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
   await evaluate("document.querySelector('#text-content').dispatchEvent(new CompositionEvent('compositionend'))");
   await key('Escape','Escape',27);
-  await wait("!document.querySelector('#dialog').open && document.querySelector('#pdf-save-status').textContent.length");
+  await wait("!document.querySelector('#dialog').open && document.querySelector('.page-card.selected') && document.querySelector('#pdf-save-status').textContent.length");
   await evaluate("document.querySelector('.page-card.selected').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
   await wait("document.querySelector('.preview-paper img').src.includes('red')");
   await click('[data-action=preview-edit-text]');
@@ -213,7 +213,7 @@ try{
   await wait("document.querySelector('.page-card.selected img').src.includes('white')");
   await click('[data-action=redo]');
   await wait("document.querySelector('.page-card.selected img').src.includes('red')");
-  await click(modeButton);
+  await click('[data-action=view-mode]');
   await wait(`${mode}==='view' && Math.abs(${position}-${readingPosition})<2`);
   assert.equal(await evaluate("document.querySelector('#reader-zoom').value"),zoom);
   assert.equal(await evaluate("document.querySelector('#reader-search-query').value"),'Koharu');

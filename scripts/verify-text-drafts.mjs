@@ -21,7 +21,7 @@ try {
  await wait(`window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>s.document.mode==='view'&&s.tabs.some(t=>t.id===s.activeTab&&t.path?.toLowerCase().endsWith('reader input.pdf'))).catch(()=>false)`);
  await wait("document.querySelector('.app-shell').dataset.mode==='view' && document.querySelectorAll('.reader-paper').length===2 && document.querySelector('.reader-paper img')?.complete");
  await wait("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'pending_activations'}}).then(q=>!q.requests.length && document.querySelector('#busy').hidden).catch(()=>false)");
- await evaluate("document.querySelector('[data-action=toggle-mode]').click()");await wait("document.querySelector('.app-shell').dataset.mode==='edit'");
+ await evaluate("document.querySelector('[data-action=organize-pages]').click()");await wait("document.querySelector('.app-shell').dataset.mode==='edit'");
  await evaluate("document.querySelector('[data-action=edit-text]').click()");await wait("document.querySelector('#dialog').open && document.querySelectorAll('.text-region').length>=2");
  await evaluate("[...document.querySelectorAll('.text-region')].find(b=>!b.disabled).click()");await wait("!document.querySelector('#text-controls').disabled");
  await evaluate("const input=document.querySelector('#text-content');input.focus();input.select()");

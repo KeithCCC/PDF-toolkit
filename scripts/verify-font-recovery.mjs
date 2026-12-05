@@ -32,7 +32,7 @@ try {
  const state=await stateSnapshot();assert.ok(state.project.groups[0].pages.every(p=>p.text_edits.boxes.every(b=>b.style.font_family==='noto-sans-jp')));
  await evaluate("document.querySelector('#dialog [data-action=close-dialog]').click()");await wait("!document.querySelector('#dialog').open");await evaluate('new Promise(requestAnimationFrame)');
  const candidate=await run({op:'prepare_document_save',groupId:'portable-group'});await run({op:'commit_document_save',token:candidate.token,path:path.join(output,'portable-repaired.pdf'),overwrite:true});
- await run({op:'save_project',path:path.join(output,'portable-repaired.pdftk')});await evaluate("document.querySelector('[data-action=toggle-mode]').click()");await wait("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>!s.dirty).catch(()=>false)");
+ await run({op:'save_project',path:path.join(output,'portable-repaired.pdftk')});await evaluate("document.querySelector('[data-action=view-mode]').click()");await wait("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>!s.dirty).catch(()=>false)");
  const report={passed:true,checks:['missing project font displayed','source preview available despite missing font','invalid replacement leaves every page unchanged','explicit Japanese replacement repairs every page','repaired output saves']};
  writeFileSync(path.join(output,'font-recovery-report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{ws.close();}

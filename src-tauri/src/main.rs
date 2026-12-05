@@ -894,6 +894,22 @@ fn execute_active(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Val
         }
         "import" => {
             let path = field(&v, "path")?;
+            let insertion = if let Some(target) = v["target"].as_str() {
+                let group = s
+                    .project
+                    .groups
+                    .iter()
+                    .position(|group| group.id == target)
+                    .context(pdf_toolkit_core::i18n::text("r030"))?;
+                let at = v["at"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&at| at <= s.project.groups[group].pages.len())
+                    .context(pdf_toolkit_core::i18n::text("r109"))?;
+                Some((group, at))
+            } else {
+                None
+            };
             let b = std::fs::read(path)?;
             check()?;
             import_bytes(
@@ -913,6 +929,11 @@ fn execute_active(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Val
                 for page in &mut group.pages {
                     page.source_path = path.into();
                 }
+            }
+            if let Some((group, at)) = insertion {
+                // import_bytes creates the source group only after the entire PDF succeeds.
+                let imported = s.project.groups.pop().expect("imported source group");
+                s.project.groups[group].pages.splice(at..at, imported.pages);
             }
         }
         "accept_office" => {

@@ -65,6 +65,7 @@ const save:typeof nativeSave=(...args)=>nativeDialog(()=>nativeSave(...args));
 const confirm:typeof nativeConfirm=(...args)=>nativeDialog(()=>nativeConfirm(...args));
 async function documentWorkflow<T>(fn:()=>Promise<T>):Promise<T>{documentWorkflowDepth++;try{return await fn();}finally{documentWorkflowDepth--;queueMicrotask(()=>void drainActivations());}}
 
+let textPage: Page | null = null;
 let pendingTextCommit:(()=>Promise<boolean>)|null=null;
 let state: Snapshot = {
   activeTab:"",tabs:[],workspaceDirty:false,
@@ -130,7 +131,7 @@ function toast(message: string, error = false) {
 function shell() {
   document.querySelector("#app")!.innerHTML =
     t("ui000", { p0: localStorage.getItem("theme") ?? "light", p1: btn("open-project", t("ui001")), p2: btn("save-project", t("ui002"), "save"), p3: btn("help", t("ui003")), p4: btn("import", t("ui004"), "plus"), p5: btn("office", t("ui005"), "file"), p6: btn("merge-inbox", t("ui006"), "file", true), p7: btn("export", t("ui007"), "export"), p8: btn("cancel", t("ui008")) });
-  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('toggle-mode',f('edit'))}${btn('edit-text',f('editText'))}${btn('add-text',f('addText'))}${btn('open-pending',f('pending'))}`);
+  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('view-mode',f('view'))}${btn('organize-pages',f('organize'))}${btn('edit-text',f('editText'))}${btn('add-text',f('addText'))}${btn('open-pending',f('pending'))}`);
   document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
   compactToolbar();
   document.querySelector('header')!.insertAdjacentHTML('afterbegin',`<nav id="document-tabs" class="file-tabs" role="tablist" aria-label="${r('files')}"></nav>`);
@@ -160,6 +161,7 @@ function shell() {
   document.addEventListener('pointerdown',event=>{const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open&&!menu.contains(event.target as Node))menu.open=false;});
   document.addEventListener("keydown", (e) => {
     const dialogOpen = $<HTMLDialogElement>('#dialog').open;
+    if(textPage && !dialogOpen)return;
     if (reader && !dialogOpen && !e.isComposing) {
       if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -184,7 +186,7 @@ function shell() {
     }
     if(e.ctrlKey && e.key.toLowerCase()==='s' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void savePdf(e.shiftKey);return;}
     if(e.ctrlKey && e.key.toLowerCase()==='o' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void choosePdf();return;}
-    if(state.document.mode==='view')return;
+    if(state.document.mode==='view'||textPage)return;
     if (
       (e.target as Element).matches("input,textarea,select") ||
       $<HTMLDialogElement>("#dialog").open
@@ -205,14 +207,22 @@ function shell() {
 function compactToolbar() {
   const toolbar=$('.primary-toolbar');
   const take=(name:string)=>document.querySelector<HTMLElement>(`[data-action="${name}"]`)!;
-  const open=take('open-pdf'),save=take('save-pdf'),mode=take('toggle-mode'),edit=take('edit-text'),add=take('add-text');
+  const open=take('open-pdf'),save=take('save-pdf'),view=take('view-mode'),organize=take('organize-pages'),edit=take('edit-text'),add=take('add-text');
   const commands=['save-pdf-as','open-pending','open-project','save-project','import','office','merge-inbox','export','help','settings'].map(take);
   const theme=$<HTMLSelectElement>('#theme');
   toolbar.innerHTML=`<button id="toggle-reader-nav" data-action="reader-nav" aria-controls="reader-navigation" aria-label="${r('navigation')}" title="${r('navigation')}">☰</button><span id="reader-file-name" class="reader-file-name"></span><div id="reader-controls-host"></div><button id="focus-reading" data-action="focus-reading" title="${r('focus')}" aria-label="${r('focus')}">⛶</button><details id="app-menu"><summary aria-label="${r('more')}" title="${r('more')}">⋯</summary><div class="app-menu-body"><label id="document-switch">${r('documents')}<select id="reader-document"></select></label><div id="app-menu-commands"></div><label id="reader-theme-label">${r('theme')}</label></div></details>`;
   const title=$('#reader-file-name');toolbar.insertBefore(open,title);toolbar.insertBefore(save,title);
-  save.insertAdjacentHTML('afterend','<output id="pdf-save-status" role="status"></output>');
-  toolbar.insertBefore(mode,title);toolbar.insertBefore($('#toggle-reader-nav'),title);
-  const more=$('#app-menu');toolbar.insertBefore(edit,more);toolbar.insertBefore(add,more);
+  const modes=document.createElement('div');
+  modes.className='mode-switch';
+  modes.setAttribute('role','group');
+  const textTools=document.createElement('span');
+  textTools.className='text-tool-pair';
+  textTools.setAttribute('role','group');
+  textTools.append(edit,add);
+  modes.append(view,textTools,organize);
+  toolbar.insertBefore(modes,title);
+  modes.insertAdjacentHTML('afterend','<output id="pdf-save-status" role="status"></output>');
+  toolbar.insertBefore($('#toggle-reader-nav'),title);
   $('#app-menu-commands').append(...commands);
   $('#app-menu-commands').insertAdjacentHTML('beforeend',btn('default-viewer',r('defaultViewer')));
   $('#reader-theme-label').append(theme);
@@ -220,7 +230,7 @@ function compactToolbar() {
   $<HTMLSelectElement>('#reader-document').onchange=async event=>{const id=(event.target as HTMLSelectElement).value;state=await call<Snapshot>({op:'active_document',groupId:id});activeGroup=id;selected.clear();render();};
 }
 async function selectFileTab(id:string,focus=false) {
-  if(busy||$<HTMLDialogElement>('#dialog').open)return false;
+  if(busy||textPage||$<HTMLDialogElement>('#dialog').open)return false;
   try {state=await work(f('loading'),()=>call<Snapshot>({op:'switch_tab',tabId:id}));activeGroup=state.document.active_group;selected.clear();render();if(focus)document.querySelector<HTMLElement>(`.file-tab-select[data-id="${id}"]`)?.focus();return true;}catch(error){toast(String(error),true);return false;}
 }
 async function closeFileTab(id:string) {
@@ -264,12 +274,16 @@ function selection() {
     el.classList.toggle("selected", selected.has(el.dataset.id!));
     el.setAttribute("aria-selected", String(selected.has(el.dataset.id!)));
   });
+  const group=state.project.groups.find(group=>group.id===activeGroup);
+  const selectedHere=group?.pages.filter(page=>selected.has(page.id))??[];
+  const canChangePages=state.document.capabilities.assemble && selected.size>0;
+  const canMove=canChangePages && selectedHere.length>0 && selectedHere.length===selected.size;
   const targets=state.project.groups.flatMap(group=>{
     const pages=group.pages.flatMap((page,index)=>selected.has(page.id)?[index+1]:[]);
     return pages.length?[group.name+' '+pages.join(', ')]:[];
   }).join(' / ');
   $("#edit-toolbar").innerHTML =
-    `${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<div class="separator"></div>${btn("rotate-left", t("ui011"), "left", !selected.size)}${btn("rotate-right", t("ui012"), "right", !selected.size)}${btn("transfer", t("ui013"), "copy", !selected.size)}${btn("extract", t("ui014"), "split", !selected.size)}${btn("delete", t("ui015"), "trash", !selected.size)}<output class="selection-summary" aria-live="polite" title="${esc(targets)}">${f('selectedPages')} (${selected.size})${targets ? ` · ${esc(targets)}` : ''}</output><div class="spacer"></div>${btn("range", t("ui016"))}`;
+    `${btn("insert-pages",f("insertPages"),"plus",!state.document.capabilities.assemble)}${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<div class="separator"></div>${btn("move-earlier",f("moveEarlier"),undefined,!canMove || selectedHere[0]===group?.pages[0])}${btn("move-later",f("moveLater"),undefined,!canMove || selectedHere[selectedHere.length-1]===group?.pages[group.pages.length-1])}${btn("rotate-left", t("ui011"), "left", !canChangePages)}${btn("rotate-right", t("ui012"), "right", !canChangePages)}${btn("transfer", t("ui013"), "copy", !canChangePages)}${btn("extract", t("ui014"), "split", !canChangePages)}${btn("delete", t("ui015"), "trash", !canChangePages)}<output class="selection-summary" aria-live="polite" title="${esc(targets)}">${f('selectedPages')} (${selected.size})${targets ? ` · ${esc(targets)}` : ''}</output><div class="spacer"></div>${btn("range", t("ui016"))}`;
   $("#status").textContent =
     t("ui017", { p0: state.project.groups.length, p1: allPages().length, p2: selected.size, p3: state.dirty ? t("ui018") : "" });
 }
@@ -383,12 +397,22 @@ function render() {
   $<HTMLButtonElement>('#focus-reading').disabled=!group?.pages.length;
   $('#document-switch').hidden=state.project.groups.length<2;
   $<HTMLSelectElement>('#reader-document').innerHTML=state.project.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===activeGroup?'selected':''}>${esc(g.name)}</option>`).join('');
-  $('.brand span').textContent=f(state.document.mode);
-  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'toggle-mode':state.document.mode==='view'?f('editPdf'):f('returnToReading'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
-  for(const action of ['save-pdf','save-pdf-as','edit-text','add-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || ((action==='edit-text'||action==='add-text')&&!state.document.capabilities.modify_text);}
-  $<HTMLButtonElement>('[data-action="toggle-mode"]').disabled=state.document.mode==='view' &&
-    Boolean(group?.pages.length) && !['assemble','annotate','modify_text'].some(key=>
-      state.document.capabilities[key as 'assemble'|'annotate'|'modify_text']);
+  $('.app-shell').dataset.workspace=textPage?'text':state.document.mode==='view'?'view':'organize';
+  $('.brand span').textContent=f(textPage?'editText':state.document.mode==='view'?'view':'organize');
+  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'view-mode':f('view'),'organize-pages':f('organize'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
+  for(const action of ['save-pdf','save-pdf-as','edit-text','add-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || ((action==='edit-text'||action==='add-text')&&(!group?.pages.length||!state.document.capabilities.modify_text));}
+  $('.primary-toolbar .mode-switch').setAttribute('aria-label',f('documentModes'));
+  $('.primary-toolbar .text-tool-pair').setAttribute('aria-label',f('textEditing'));
+  const canOrganize = state.document.capabilities.assemble || state.document.capabilities.annotate || !allPages().length;
+  $<HTMLButtonElement>('[data-action="organize-pages"]').disabled=!canOrganize;
+  for(const [action,active] of [['view-mode',state.document.mode==='view'],['organize-pages',state.document.mode==='edit' && !textPage]] as const){
+    $("[data-action="+action+"]").setAttribute('aria-pressed',String(active));
+  }
+  if(textPage){
+    $('#main').replaceChildren();
+    selection();
+    return;
+  }
   if(state.document.mode==='view') {
     $('#sidebar').innerHTML=state.project.groups.map(g=>`<button data-action="group" data-id="${esc(g.id)}" class="${g.id===activeGroup?'active':''}">${esc(g.name)} <small>${g.pages.length}</small></button>`).join('');
     const group=state.project.groups.find(g=>g.id===activeGroup);
@@ -695,7 +719,7 @@ function askText(
     d.addEventListener("close", () => finish(null), { once: true });
   });
 }
-async function importPaths(paths: string[]) {
+async function importPaths(paths: string[], insert?: {groupId:string; at:number}) {
   if(state.document.mode!=='edit' && !await switchMode('edit'))return;
   for (const path of paths) {
     if (!path.toLowerCase().endsWith(".pdf")) {
@@ -705,10 +729,10 @@ async function importPaths(paths: string[]) {
       );
       continue;
     }
+    const request={op:'import',path,...(insert && {target:insert.groupId,at:insert.at})};
+    const previousCount=allPages().length;
     try {
-      state = await work(t("ui041"), () =>
-        call({ op: "import", path }),
-      );
+      state = await work(t("ui041"), () => call(request));
     } catch (err) {
       const password = await askText(
         t("ui042"),
@@ -719,14 +743,26 @@ async function importPaths(paths: string[]) {
       if (password !== null) {
         try {
           state = await work(t("ui041"), () =>
-            call({ op: "import", path, password }),
+            call({...request,password}),
           );
         } catch (e) {
           toast(String(e), true);
         }
       }
     }
+    if(insert)insert.at+=allPages().length-previousCount;
     render();
+  }
+}
+function rememberPageForReading(page:Page) {
+  const group=state.project.groups.find(g=>g.id===activeGroup);
+  const index=group?.pages.findIndex(p=>p.id===page.id)??-1;
+  if(index<0)return;
+  const key=readerKey(), session=readerSessions.get(key);
+  if(!session)readerSessions.set(key,{position:{page:index,zoom:1,fit:'width'},search:{query:'',open:false}});
+  else if(session.position.page!==index){
+    session.position.page=index;
+    delete session.position.anchor;
   }
 }
 async function switchMode(mode:'view'|'edit') {
@@ -806,7 +842,7 @@ async function resolveUnsaved(tabId=state.activeTab):Promise<FileResolution> {
  }));
 }
 async function drainActivations() {
-  if(drainingOpens||busy||nativeDialogDepth||documentWorkflowDepth||$<HTMLDialogElement>('#dialog').open)return;
+  if(drainingOpens||busy||textPage||nativeDialogDepth||documentWorkflowDepth||$<HTMLDialogElement>('#dialog').open)return;
   drainingOpens=true;
   try {
     for(;;){while(droppedFiles.length){if(!await openPdf(droppedFiles.shift()!))break;}const queue=await call<{requests:{id:number;paths:string[]}[];errors:string[]}>({op:'pending_activations'});
@@ -969,15 +1005,58 @@ async function exportDialog(groups: string[] = []) {
   };
 }
 async function editPageText(page: Page, tool: 'add'|'edit', back?: () => void) {
-  if(!state.document.capabilities.modify_text) return;
-  const editor = await openTextEditor({page,tool,call,change,dialog,notice:toast,save:()=>savePdf(false)});
-  const d=$<HTMLDialogElement>('#dialog');
-  if(d.open){
-    pendingTextCommit=editor.commit;
-    d.addEventListener('close',()=>{
-      pendingTextCommit=null;
-      if(back && !d.open && !editor.saving()) back();
-    },{once:true});
+  if(textPage || !state.document.capabilities.modify_text)return;
+  const origin=state.document.mode;
+  const group=state.project.groups.find(g=>g.pages.some(p=>p.id===page.id));
+  if(!group)return;
+  const index=group.pages.findIndex(p=>p.id===page.id);
+  activeGroup=group.id;
+  textPage=page;
+  let destination=origin;
+  let returnToPreview=!!back;
+  let finished=false;
+  async function leaveEditor(save=false) {
+    if(finished)return;
+    finished=true;
+    pendingTextCommit=null;
+    textPage=null;
+    if(destination==='view')rememberPageForReading(page);
+    if(state.document.mode===destination)render();
+    else if(!await switchMode(destination))render();
+    if(destination==='edit'){
+      const card=document.querySelector<HTMLElement>('.page-card.selected');
+      card?.focus({preventScroll:true});
+      card?.scrollIntoView({block:'nearest'});
+    }
+    if(save)await savePdf(false);
+    else if(returnToPreview)back?.();
+    queueMicrotask(()=>void drainActivations());
+  }
+  try {
+    if(!await switchMode('edit')){textPage=null;queueMicrotask(()=>void drainActivations());return;}
+    selected=new Set([page.id]);
+    anchor=page.id;
+    if(origin==='edit')render();
+    const editor=await openTextEditor({
+      page,tool,pageNumber:index+1,pageCount:group.pages.length,
+      canOrganize:state.document.capabilities.assemble || state.document.capabilities.annotate,
+      call,change,dialog,notice:toast,
+      navigate(mode){destination=mode;returnToPreview=false;},
+      onClose:save=>{void leaveEditor(save).catch(error=>toast(String(error),true));},
+    });
+    if(!finished)pendingTextCommit=async()=>{
+      if(!await editor.commit())return false;
+      returnToPreview=false;
+      const d=$<HTMLDialogElement>('#dialog');
+      const closed=new Promise<void>(resolve=>d.addEventListener('close',()=>resolve(),{once:true}));
+      d.close();
+      await Promise.all([closed,leaveEditor()]);
+      return true;
+    };
+  }catch(error){
+    closeDialog();
+    await leaveEditor();
+    throw error;
   }
 }
 async function preview(id: string) {
@@ -1184,6 +1263,7 @@ async function officeImport() {
   };
 }
 async function action(name: string, el: HTMLElement) {
+  if(textPage && !el.closest("#dialog"))return;
   if((documentWorkflowDepth||nativeDialogDepth)&&!['cancel','close-dialog'].includes(name))return;
   if(name==='settings') {
     if(busy)return;
@@ -1227,21 +1307,33 @@ async function action(name: string, el: HTMLElement) {
     case 'open-pdf': await choosePdf(); break;
     case 'save-pdf': await savePdf(false); break;
     case 'save-pdf-as': await savePdf(true); break;
-    case 'toggle-mode': await switchMode(state.document.mode==='view'?'edit':'view'); break;
+    case 'view-mode': {
+      if(state.document.mode==='edit' && selected.size===1)rememberPageForReading(pageById([...selected][0]));
+      await switchMode('view');
+      break;
+    }
+    case 'organize-pages': await switchMode('edit'); break;
     case 'open-pending': await drainActivations(); break;
     case 'edit-text':
     case 'add-text': {
-      if(!await switchMode('edit'))break;
-      const page=[...selected].map(pageById).find(Boolean)??state.project.groups.find(g=>g.id===activeGroup)?.pages[0];
-      if(page) await editPageText(page,name==='add-text'?'add':'edit');
+      const group=state.project.groups.find(g=>g.id===activeGroup);
+      reader?.rememberPosition();
+      const page=state.document.mode==='view'
+        ? group?.pages[readerSessions.get(readerKey())?.position.page??0]
+        : group?.pages.find(p=>p.id===anchor && selected.has(p.id)) ?? group?.pages.find(p=>selected.has(p.id)) ?? group?.pages[0];
+      if(page)await editPageText(page,name==='add-text'?'add':'edit');
       break;
     }
+    case "insert-pages":
     case "import": {
+      const group=state.project.groups.find(g=>g.id===activeGroup);
+      const lastSelected=group?.pages.reduce((at,p,i)=>selected.has(p.id)?i:at,-1)??-1;
+      const insert=name==="insert-pages" && group ? {groupId:group.id,at:lastSelected<0?group.pages.length:lastSelected+1} : undefined;
       const paths = await open({
         multiple: true,
         filters: [{ name: "PDF", extensions: ["pdf"] }],
       });
-      if (paths) await importPaths(paths);
+      if (paths) await importPaths(paths,insert);
       break;
     }
     case "sample":
@@ -1252,6 +1344,16 @@ async function action(name: string, el: HTMLElement) {
     case "redo":
       await change({ op: name });
       break;
+    case 'move-earlier':
+    case 'move-later': {
+      const group=state.project.groups.find(g=>g.id===activeGroup);
+      if(!group || !selected.size)break;
+      const indexes=group.pages.flatMap((p,i)=>selected.has(p.id)?[i]:[]);
+      if(indexes.length!==selected.size)break;
+      const at=name==='move-earlier'?indexes[0]-1:indexes[indexes.length-1]+2;
+      if(at>=0 && at<=group.pages.length)await change({op:'transfer',ids:[...selected],target:group.id,at,copy:false});
+      break;
+    }
     case "rotate-left":
     case "rotate-right":
       await change({
@@ -1401,12 +1503,12 @@ if (isTauri()) {
     toast(t("ui096", { p0: e.payload }), true),
   );
   await getCurrentWindow().onCloseRequested(async (e) => {
-    if (busy||documentWorkflowDepth||nativeDialogDepth) {
+    if (busy||documentWorkflowDepth||nativeDialogDepth||(textPage&&!pendingTextCommit)) {
       e.preventDefault();
       toast(t("ui097"), true);
       return;
     }
-    if(pendingTextCommit){e.preventDefault();if(!await pendingTextCommit())return;closeDialog();if(await resolveAllFileTabs())await getCurrentWindow().destroy();return;}
+    if(pendingTextCommit){e.preventDefault();if(!await pendingTextCommit())return;if(await resolveAllFileTabs())await getCurrentWindow().destroy();return;}
     if (state.workspaceDirty) {e.preventDefault();if(await resolveAllFileTabs())await getCurrentWindow().destroy();}
 
   });

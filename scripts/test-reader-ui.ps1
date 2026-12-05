@@ -26,6 +26,7 @@ try {
  & "$PSScriptRoot/start-reader-test.ps1" -Build:$Build -ResetSyntheticSession -EnableDiagnostics -PdfPath $searchFixture
  Wait-Reader
  Invoke-ReaderCheck 'verify-reader-search.mjs' @('--synthetic')
+ Invoke-ReaderCheck 'verify-document-modes.mjs'
  $fixture=(Get-ChildItem -LiteralPath (Join-Path $root 'output/verification/reader') -Filter '*reader input.pdf' -File).FullName
  & "$PSScriptRoot/start-reader-test.ps1" -ResetSyntheticSession -EnableDiagnostics -PdfPath $fixture
  Wait-Reader

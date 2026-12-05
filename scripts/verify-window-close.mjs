@@ -21,7 +21,7 @@ try {
  assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.reader.verification');
  for(const tab of (await snapshot()).tabs??[])await run({op:'close_tab',tabId:tab.id,discard:true});await run({op:'discard_recovery'});
  for(const file of ['日本語 reader input.pdf','100-page-reader.pdf']){await run({op:'open_document',path:path.join(output,file)});await run({op:'set_mode',mode:'edit'});const state=await snapshot();await run({op:'rotate',ids:[state.project.groups[0].pages[0].id],delta:90});}
- await click('[data-action=toggle-mode]');await wait("document.querySelectorAll('.file-tab-select').length===2");const info=await run({op:'settings'});
+ await click('[data-action=organize-pages]');await wait("document.querySelectorAll('.file-tab-select').length===2");const info=await run({op:'settings'});
  const closed=new Promise(resolve=>ws.addEventListener('close',resolve,{once:true}));
  await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to',{target:{kind:'Window',label:'main'},event:'tauri://close-requested',payload:null})");await wait("document.querySelector('#unsaved-discard') && document.querySelector('#dialog').open");
  await click('#unsaved-discard');await wait("document.querySelector('#unsaved-discard') && document.querySelector('#dialog').open");

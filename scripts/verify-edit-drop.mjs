@@ -21,7 +21,7 @@ try{
  assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.reader.verification');
  for(const tab of (await run({op:'state'})).tabs??[])await run({op:'close_tab',tabId:tab.id,discard:true});await run({op:'discard_recovery'});
  await run({op:'open_document',path:path.join(output,'日本語 reader input.pdf'),discard:true});await evaluate('window.__dropReload=true');await send('Page.reload');await wait("window.__dropReload!==true && document.querySelector('.file-tab-select')");
- await click('[data-action=toggle-mode]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");const before=await run({op:'state'});
+ await click('[data-action=organize-pages]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");const before=await run({op:'state'});
  await evaluate(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to',{target:{kind:'Window',label:'main'},event:'tauri://drag-drop',payload:{paths:[${JSON.stringify(path.join(output,'100-page-reader.pdf'))}],position:{x:300,y:300}}})`);
  await wait("document.querySelectorAll('.file-tab-select').length===2");
  const after=await run({op:'state'});assert.equal(after.tabs.length,2,'A file dropped while editing must open its own tab');

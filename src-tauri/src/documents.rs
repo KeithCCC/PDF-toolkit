@@ -396,7 +396,7 @@ pub fn replace_unavailable_fonts(s: &mut Session, e: &Engine, family: &str) -> R
 pub fn after_change(s: &mut Session, before: &Project, op: &str) {
     if matches!(
         op,
-        "merge" | "extract" | "split" | "merge_accept" | "delete" | "transfer"
+        "import" | "merge" | "extract" | "split" | "merge_accept" | "delete" | "transfer"
     ) {
         for g in &s.project.groups {
             let old = before.groups.iter().find(|o| o.id == g.id);
@@ -412,6 +412,9 @@ pub fn after_change(s: &mut Session, before: &Project, op: &str) {
                             .map(|p| (&p.source, p.index))
                             .collect::<Vec<_>>()
             });
+            if op == "import" && old.is_none() {
+                continue;
+            }
             if changed && (op != "transfer" || old.is_none_or(|o| o.pages.len() != g.pages.len())) {
                 s.document.unbind(&g.id);
             }

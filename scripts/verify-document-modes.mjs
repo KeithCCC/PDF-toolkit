@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {connectReader} from './reader-driver.mjs';
+
+const {send,evaluate,waitFor,key,close}=await connectReader(9235);
+const click=async selector=>{
+  await waitFor(`document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().width>0`);
+  const point=await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+  for(const type of ['mousePressed','mouseReleased'])
+    await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+};
+const action=name=>click(`[data-action="${name}"]`);
+async function state(){
+  for(let attempt=0;attempt<100;attempt++){
+    const snapshot=await evaluate("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).catch(err=>err.code==='busy'?null:Promise.reject(err))");
+    if(snapshot)return snapshot;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  throw Error('The reader stayed busy');
+}
+const editor=async (id,tool)=>{
+  await waitFor(`document.querySelector('#dialog[open]')?.dataset.pageId===${JSON.stringify(id)} && document.querySelector('.text-page')?.dataset.tool===${JSON.stringify(tool)} && document.querySelector('#text-page-image')?.naturalWidth>0`);
+};
+const grid=()=>waitFor("!document.querySelector('#dialog').open && document.querySelector('.page-card.selected')");
+const reading=page=>waitFor(`document.querySelector('.app-shell').dataset.workspace==='view' && Number(document.querySelector('#reader-page')?.value)===${page}`);
+const pageIds=()=>evaluate("Array.from(document.querySelectorAll('.page-card'), p=>p.dataset.id)");
+
+try {
+  assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.reader.verification');
+  await waitFor("document.querySelectorAll('.reader-paper').length===4 && document.querySelector('.reader-paper img')?.naturalWidth>0");
+  const initial=await state();
+  const group=initial.project.groups[0];
+  assert.equal(group.pages.length,4);
+  const original=group.pages.map(p=>p.id),current=original[2];
+  await evaluate("const page=document.querySelector('#reader-page');page.value='3';page.dispatchEvent(new Event('change'))");
+  await reading(3);
+  await action('edit-text');
+  await editor(current,'edit');
+  await click('#text-add-tool');
+  await editor(current,'add');
+  await click('.text-page-scroll');
+  await waitFor("!document.querySelector('#text-controls').disabled");
+  await evaluate("document.querySelector('#text-content').value='Three modes';document.querySelector('#text-x').value='40';document.querySelector('#text-y').value='75';document.querySelector('#text-width').value='0'");
+  await click('#text-organize-mode');
+  await waitFor("document.querySelector('#dialog[open] .dialog-error')");
+  assert.equal(await evaluate("document.querySelector('#text-content').value"),'Three modes');
+  await evaluate("document.querySelector('#text-width').value='180';document.querySelector('#text-height').value='50'");
+  await click('#text-edit-tool');
+  await editor(current,'edit');
+  assert.equal((await state()).project.groups[0].pages[2].text_edits.boxes[0].text,'Three modes');
+  await click('#text-view-mode');
+  await reading(3);
+  await action('edit-text');
+  await editor(current,'edit');
+  await key('s','KeyS',83,2);
+  await reading(3);
+  await waitFor("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>!s.dirty).catch(()=>false)");
+  await action('add-text');
+  await editor(current,'add');
+  await click('#text-organize-mode');
+  await grid();
+  assert.equal(await evaluate("document.querySelector('.page-card.selected').dataset.id"),current);
+  await action('move-earlier');
+  await waitFor(`document.querySelectorAll('.page-card')[1]?.dataset.id===${JSON.stringify(current)}`);
+  await action('move-later');
+  await waitFor(`document.querySelectorAll('.page-card')[2]?.dataset.id===${JSON.stringify(current)}`);
+  await action('edit-text');
+  await editor(current,'edit');
+  await click('#text-organize-mode');
+  await grid();
+
+  await action('insert-pages');
+  await promisify(execFile)('powershell.exe',['-NoProfile','-File','scripts/select-reader-test-pdf.ps1','-Fixture','reader-interactions.pdf'],{windowsHide:true,timeout:20000});
+  await waitFor("document.querySelectorAll('.page-card').length===7");
+  const inserted=await state();
+  assert.equal(inserted.project.groups.length,1);
+  const pages=inserted.project.groups[0].pages;
+  assert.deepEqual(pages.slice(0,3).map(p=>p.id),original.slice(0,3));
+  assert.deepEqual(pages.slice(3,6).map(p=>p.index),[0,1,2]);
+  assert.equal(pages[6].id,original[3]);
+  await action('undo');
+  await waitFor("document.querySelectorAll('.page-card').length===4");
+  assert.deepEqual(await pageIds(),original);
+  await action('delete');
+  await waitFor("document.querySelectorAll('.page-card').length===3");
+  assert.ok(!(await pageIds()).includes(current));
+  await action('undo');
+  await waitFor("document.querySelectorAll('.page-card').length===4");
+  await action('view-mode');
+  await reading(3);
+  await action('organize-pages');
+  await grid();
+  console.log('All six mode transitions, current-page identity, draft preservation, inserting three PDF pages, reordering, deleting and undo passed.');
+}finally{close();}

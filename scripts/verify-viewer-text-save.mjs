@@ -27,7 +27,7 @@ try {
  assert.equal(await run({op:'recovery_exists'}),false);
  const rejected=await evaluate(`window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'rotate',ids:[${JSON.stringify(state.project.groups[0].pages[0].id)}],delta:90,locale:'en'}}).then(()=>false,()=>true)`);assert.equal(rejected,true);
  await screenshot('01-viewer.png');evidence.push('PDF startup in View; read-only IPC enforcement; no recovery written');
- await click('[data-action="toggle-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");
+ await click('[data-action="organize-pages"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");
  state=await run({op:'state'});assert.equal(state.dirty,false);
  await click('.page-card');await click('[data-action="rotate-right"]');await wait(`${stateExpr}.then(s=>s&&s.dirty)`);
  await click('[data-action="save-pdf"]');await wait(`${stateExpr}.then(s=>s&&!s.dirty)`,'direct Save completes without export/destination dialogs');assert.equal(await evaluate("document.querySelector('#dialog').open"),false);
@@ -47,19 +47,19 @@ try {
  await wait(`${stateExpr}.then(s=>s&&s.project.groups[0].pages[0].text_edits.boxes.length===1)`,'Japanese multiline addition applied');await wait("document.querySelector('#text-controls').disabled");await wait("document.querySelector('.text-region[aria-label^=\"追加した日本語\"]') && document.querySelector('#text-page-image').complete");await screenshot('03-japanese-addition.png');await click('#dialog [data-action="close-dialog"]');
  await send('Input.dispatchKeyEvent',{type:'keyDown',modifiers:2,key:'s',code:'KeyS',windowsVirtualKeyCode:83});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'s',code:'KeyS',windowsVirtualKeyCode:83});
  await wait(`${stateExpr}.then(s=>s&&!s.dirty)`,'Ctrl+S saves both text changes');evidence.push('Existing text changed with size/bold/italic; searchable Japanese multiline box added; Ctrl+S saved both');
- await click('[data-action="toggle-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='view' && document.querySelectorAll('.reader-paper img').length>0");await screenshot('04-edited-viewer.png');
+ await click('[data-action="view-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='view' && document.querySelectorAll('.reader-paper img').length>0");await screenshot('04-edited-viewer.png');
  const beforeCopy=readFileSync(originalPath);state=await run({op:'state'});const copyPath=path.join(output,'saved-copy.pdf');
  const candidate=await run({op:'prepare_document_save',saveAs:true});assert.equal(candidate.needsPath,true);await run({op:'commit_document_save',token:candidate.token,path:copyPath,overwrite:true});assert.deepEqual(readFileSync(originalPath),beforeCopy);
- await click('[data-action="toggle-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");state=await run({op:'state'});assert.equal(state.document.outputs[state.project.groups[0].id].destination.canonical_path.replace(/^\\\\\?\\/,'').toLowerCase(),copyPath.toLowerCase());
+ await click('[data-action="organize-pages"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");state=await run({op:'state'});assert.equal(state.document.outputs[state.project.groups[0].id].destination.canonical_path.replace(/^\\\\\?\\/,'').toLowerCase(),copyPath.toLowerCase());
  const previousId=state.project.groups[0].id;await click('[data-action="settings"]');await wait("document.querySelector('#dialog').open");
  await new Promise((resolve,reject)=>execFile(path.join(output,'app/pdf-toolkit.exe'),[originalPath],{windowsHide:true},error=>error?reject(error):resolve()));
  assert.ok((await run({op:'pending_activations'})).requests.length>0);await click('#dialog [data-action=\"close-dialog\"]');
  await wait(`${stateExpr}.then(s=>s&&s.document.mode==='view'&&s.project.groups[0].id!==${JSON.stringify(previousId)})`,'second-instance activation opens a fresh viewer document');
- await click('[data-action="toggle-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");await click('[data-action="edit-text"]');await wait("document.querySelector('#dialog').open && document.querySelector('.text-region[aria-label^=\"追加した日本語\"]')",'saved PDF restores the editable Japanese box');
+ await click('[data-action="organize-pages"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");await click('[data-action="edit-text"]');await wait("document.querySelector('#dialog').open && document.querySelector('.text-region[aria-label^=\"追加した日本語\"]')",'saved PDF restores the editable Japanese box');
  await click('.text-region[aria-label^="追加した日本語"]');await evaluate(`document.querySelector('#text-content').value='再編集した日本語';document.querySelector('#text-editor-form').requestSubmit()`);
  await wait(`${stateExpr}.then(s=>s&&s.project.groups[0].pages[0].text_edits.replacements.length===1)`,'reopened saved box accepts a new edit');await wait("document.querySelector('#text-controls').disabled");await click('#dialog [data-action="close-dialog"]');await click('[data-action="save-pdf"]');await wait(`${stateExpr}.then(s=>s&&!s.dirty)`);
  evidence.push('Save As rebinds the copy without changing the input; real second-instance activation; PDF-only reopen and Japanese box re-edit without duplication');
- await click('[data-action="toggle-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='view' && document.querySelectorAll('.reader-paper img').length>0");await screenshot('05-reopened-edited-viewer.png');
+ await click('[data-action="view-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='view' && document.querySelectorAll('.reader-paper img').length>0");await screenshot('05-reopened-edited-viewer.png');
  assert.deepEqual(errors,[]);writeFileSync(path.join(output,'ui-report.json'),JSON.stringify({evidence,errors,originalPath,passed:true},null,2));console.log(JSON.stringify({passed:true,evidence,originalPath}));
 } catch(error) {await screenshot('failure.png').catch(()=>{});writeFileSync(path.join(output,'ui-failure.json'),JSON.stringify({message:String(error),errors,evidence},null,2));throw error;}
 finally {ws.close();}

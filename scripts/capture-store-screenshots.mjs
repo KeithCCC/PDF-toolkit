@@ -47,7 +47,7 @@ try {
   await capture('01-reader-tabs.png');
   await click('#focus-reading');await wait("document.querySelector('.app-shell').dataset.focus==='true'");
   await capture('02-focus-reading.png');await click('#exit-reading');
-  await click('[data-action=toggle-mode]');await wait("document.querySelector('.app-shell').dataset.mode==='edit' && document.querySelector('.page-card')");
+  await click('[data-action=organize-pages]');await wait("document.querySelector('.app-shell').dataset.mode==='edit' && document.querySelector('.page-card')");
   await click('.page-card');await click('[data-action=edit-text]');
   const heading=language==='ja'?'プロジェクト概要':'Project overview';
   const region='.text-region[aria-label='+JSON.stringify(heading)+']';
@@ -66,7 +66,7 @@ try {
   await click('#dialog [data-action=close-dialog]');await wait("!document.querySelector('#dialog').open");
   // Real supported import into the current file, then normal mode toggle refreshes the UI.
   await run({op:'import',path:path.join(out,'samples',locale,notes)});
-  await click('[data-action=toggle-mode]');await click('[data-action=toggle-mode]');
+  await click('[data-action=view-mode]');await click('[data-action=organize-pages]');
   await wait("document.querySelectorAll('.page-card').length===5");
   await evaluate("document.querySelector('#size').value='310';document.querySelector('#size').dispatchEvent(new Event('input'))");
   await wait("[...document.querySelectorAll('.page-card img')].every(i=>i.naturalWidth>0)");
