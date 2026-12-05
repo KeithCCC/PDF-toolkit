@@ -147,16 +147,6 @@ try{
     assert.equal(await evaluate(`document.querySelector('${scope} [aria-pressed=true][data-workspace-mode]')?.dataset.workspaceMode`),active);
   }
   await checkGuide('.primary-toolbar','reading');
-  for(const width of [400,901,940,1000,1101]){
-    await send('Emulation.setDeviceMetricsOverride',{width,height:820,deviceScaleFactor:1,mobile:false});
-    const bounds=await evaluate(`(() => {
-      const rect=document.querySelector('.primary-toolbar .mode-strip').getBoundingClientRect();
-      return {left:rect.left,right:rect.right,menu:document.querySelector('#app-menu').getBoundingClientRect().right};
-    })()`);
-    assert.ok(bounds.left>=0 && bounds.right<=width,`Mode strip at ${width}px: ${JSON.stringify(bounds)}`);
-    assert.ok(bounds.menu<=width,`App menu at ${width}px: ${bounds.menu}`);
-  }
-  await send('Emulation.setDeviceMetricsOverride',{width:1180,height:820,deviceScaleFactor:1,mobile:false});
   await evaluate(`${ready}.focus()`);
   const before=await evaluate(position);
   await key('PageDown','PageDown',34);
@@ -297,5 +287,15 @@ try{
   await wait("document.querySelectorAll('.reader-paper').length===100 && document.querySelector('[data-action=office]').disabled");
   await click('[data-action=office]');
   assert.equal(await evaluate(mode),'view');
+  // Resize after navigation checks so reader layout restoration cannot move their scroll anchor.
+  for(const width of [400,901,940,1000,1101]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:820,deviceScaleFactor:1,mobile:false});
+    const bounds=await evaluate(`(() => {
+      const rect=document.querySelector('.primary-toolbar .mode-strip').getBoundingClientRect();
+      return {left:rect.left,right:rect.right,menu:document.querySelector('#app-menu').getBoundingClientRect().right};
+    })()`);
+    assert.ok(bounds.left>=0 && bounds.right<=width,`Mode strip at ${width}px: ${JSON.stringify(bounds)}`);
+    assert.ok(bounds.menu<=width,`App menu at ${width}px: ${bounds.menu}`);
+  }
   console.log(`Viewer-first Chromium regressions passed (${locale}).`);
 }finally{socket.close();}

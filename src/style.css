@@ -896,10 +896,18 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .mode-strip {display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;flex:none}
 .mode-guide-trigger {display:inline-flex;align-items:center;gap:4px;white-space:nowrap;padding:4px 2px;min-height:30px;background:transparent;border:1px solid transparent;font-size:12px;font-weight:600;color:var(--text)}
 .mode-guide-trigger span {display:inline-grid;place-items:center;width:15px;height:15px;border:1px solid currentColor;border-radius:50%;color:var(--muted);font-size:11px;line-height:1}
-.mode-switch {display:inline-flex;align-items:stretch;gap:2px;padding:2px;min-width:0;border:1px solid var(--border);border-radius:6px;background:var(--toolbar-bg)}
+.mode-switch {
+  display:inline-flex;align-items:stretch;gap:2px;padding:2px;min-width:0;border-radius:6px;
+  border:1px solid color-mix(in srgb,var(--accent) 75%,var(--bar-bg));
+  background:color-mix(in srgb,var(--accent) 22%,var(--bar-bg));
+}
 .mode-switch button {white-space:nowrap;border:1px solid transparent;border-radius:4px;background:transparent;padding:4px 7px;font-size:13px;min-height:30px;font-weight:500}
-.mode-switch button[aria-pressed="true"] {background:var(--active-bg);color:var(--text);box-shadow:inset 0 -3px var(--accent)}
-@media (forced-colors:active) {.mode-switch button[aria-pressed="true"] {border-bottom:3px solid Highlight}}
+.mode-switch button[aria-pressed="false"]:hover:not(:disabled) {background:color-mix(in srgb,var(--accent) 38%,var(--bar-bg))}
+.mode-switch button[aria-pressed="true"] {background:var(--accent);color:var(--bar-bg);box-shadow:inset 0 -3px currentColor}
+@media (forced-colors:active) {
+  .mode-switch {border-color:ButtonText}
+  .mode-switch button[aria-pressed="true"] {forced-color-adjust:none;background:Highlight;color:HighlightText;border-bottom:3px solid HighlightText}
+}
 .mode-guide {position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(320px,calc(100vw - 16px));padding:12px 14px;background:var(--bar-bg);color:var(--text);border:1px solid var(--strong-border);border-radius:7px;box-shadow:0 4px 14px #0002;font-size:13px}
 .mode-guide p {margin:0 0 9px}
 .mode-guide dl {display:grid;grid-template-columns:max-content 1fr;gap:6px 10px;margin:0}
