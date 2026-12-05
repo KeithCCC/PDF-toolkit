@@ -133,7 +133,30 @@ try{
   await wait('document.querySelectorAll(".reader-paper").length===100');
   const modeButton='[data-action=organize-pages]';
   const modeX=await evaluate(`document.querySelector('${modeButton}').getBoundingClientRect().left`);
-  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'ページを整理':'Organize pages');
+  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'ページ整理':'Page organization');
+  const stripPosition=selector=>evaluate(`(()=>{const r=document.querySelector('${selector} .mode-switch').getBoundingClientRect();return [r.left,r.top]})()`);
+  const readingStrip=await stripPosition('.primary-toolbar');
+  async function checkGuide(scope,active){
+    assert.equal(await evaluate(`document.querySelector('${scope} .mode-guide').matches(':popover-open')`),false);
+    await click(scope+' .mode-guide-trigger');
+    await wait(`document.querySelector('${scope} .mode-guide').matches(':popover-open')`);
+    assert.equal(await evaluate(`document.querySelector('${scope} .mode-guide-trigger').getAttribute('aria-label')`),locale==='ja'?'モードの切り替え方':'How to switch modes');
+    assert.equal(await evaluate(`document.querySelectorAll('${scope} .mode-guide dd').length`),3);
+    await key('Escape','Escape',27);
+    assert.equal(await evaluate(`!!document.querySelector('.mode-guide:popover-open')`),false);
+    assert.equal(await evaluate(`document.querySelector('${scope} [aria-pressed=true][data-workspace-mode]')?.dataset.workspaceMode`),active);
+  }
+  await checkGuide('.primary-toolbar','reading');
+  for(const width of [400,901,940,1000,1101]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:820,deviceScaleFactor:1,mobile:false});
+    const bounds=await evaluate(`(() => {
+      const rect=document.querySelector('.primary-toolbar .mode-strip').getBoundingClientRect();
+      return {left:rect.left,right:rect.right,menu:document.querySelector('#app-menu').getBoundingClientRect().right};
+    })()`);
+    assert.ok(bounds.left>=0 && bounds.right<=width,`Mode strip at ${width}px: ${JSON.stringify(bounds)}`);
+    assert.ok(bounds.menu<=width,`App menu at ${width}px: ${bounds.menu}`);
+  }
+  await send('Emulation.setDeviceMetricsOverride',{width:1180,height:820,deviceScaleFactor:1,mobile:false});
   await evaluate(`${ready}.focus()`);
   const before=await evaluate(position);
   await key('PageDown','PageDown',34);
@@ -183,10 +206,14 @@ try{
   await click(modeButton);
   await wait(`${mode}==='edit'`);
   assert.equal(await evaluate(`document.querySelector('${modeButton}').getBoundingClientRect().left`),modeX);
-  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'ページを整理':'Organize pages');
+  assert.equal(await evaluate(`document.querySelector('${modeButton}').textContent`),locale==='ja'?'ページ整理':'Page organization');
+  await checkGuide('.primary-toolbar','pages');
   await click('[data-action=edit-text]');
   await wait("document.querySelector('.text-page') && document.querySelector('#text-page-image')?.src");
-  const modes=locale==='ja'?['閲覧','文字を編集','ページを整理']:['View','Edit text','Organize pages'];
+  const editingStrip=await stripPosition('#dialog');
+  assert.ok(editingStrip.every((v,i)=>Math.abs(v-readingStrip[i])<=1),JSON.stringify({readingStrip,editingStrip}));
+  await checkGuide('#dialog','text');
+  const modes=locale==='ja'?['閲覧','文字編集','ページ整理']:['Reading','Text editing','Page organization'];
   for(const selector of ['.primary-toolbar .mode-switch','#dialog .mode-switch']){
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('${selector} button')].map(button=>button.textContent)`),modes);
   }
@@ -196,6 +223,10 @@ try{
     surface.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.x+60,clientY:r.y+60}));
   })()`);
   await wait("!document.querySelector('#text-controls').disabled");
+  await evaluate("document.querySelector('#text-content').value='Draft before opening guide'");
+  await checkGuide('#dialog','text');
+  assert.equal(await evaluate("document.querySelector('#text-content').value"),'Draft before opening guide');
+  assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
   await evaluate(`(()=>{
     const input=document.querySelector('#text-content');
     input.value='IME 日本語';

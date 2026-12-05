@@ -818,7 +818,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .text-style-checks label {flex-direction:row!important;align-items:center;white-space:nowrap}
 .text-style-checks input {width:auto!important}
 .text-geometry {display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.text-tools {display:flex;gap:10px;margin-bottom:10px}
 @media (max-width:1000px) {.text-editor-layout {grid-template-columns:minmax(260px,1fr) 240px}.reader-controls {gap:4px}}
 
 .text-region:hover:not(:disabled),.text-region.selected:hover:not(:disabled) {background:#2684ff18}
@@ -874,13 +873,15 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .app-shell[data-focus="true"] {grid-template-rows:minmax(0,1fr)}
 .app-shell[data-focus="true"] header,.app-shell[data-focus="true"] .reader-thumbnails {display:none}
 .app-shell[data-focus="true"] #exit-reading {display:inline-flex}
-@media(max-width:1100px) {.reader-file-name {max-width:120px}.reader-page-label {display:none}.primary-toolbar>[data-action="open-pdf"] span,.primary-toolbar>[data-action="save-pdf"] span {display:none}}
+@media(max-width:1200px) {.reader-file-name {max-width:120px}.reader-page-label {display:none}.primary-toolbar>[data-action="open-pdf"] span,.primary-toolbar>[data-action="save-pdf"] span {display:none}}
 @media (min-width:901px) and (max-width:1100px) {
   .reader-file-name {display:none}
-  .mode-switch button {padding-inline:5px}
+  .primary-toolbar .mode-switch button,.text-mode-toolbar .mode-switch button {padding-inline:4px}
+  .primary-toolbar>button {padding-inline:5px}
+  #reader-controls-host button {padding-inline:4px}
   .primary-toolbar {gap:3px}
 }
-@media(max-width:950px) {.reader-file-name {max-width:80px}.primary-toolbar {gap:4px}#reader-controls-host .reader-controls {gap:3px}}
+@media(max-width:950px) {.reader-file-name {max-width:80px}#reader-controls-host .reader-controls {gap:3px}}
 
 /* Independent file tabs stay compact and scroll horizontally rather than wrap. */
 .file-tabs {display:flex;gap:3px;height:31px;padding:3px 7px 0;overflow-x:auto;overflow-y:hidden;background:var(--pane-bg);scrollbar-width:thin}
@@ -892,15 +893,32 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .file-tab.active .file-tab-select {font-weight:600}
 .app-shell[data-focus="true"] .file-tabs {display:none}
 
-.mode-switch {display:inline-flex;align-items:center;flex:none;gap:2px;padding:2px;border:1px solid var(--border);border-radius:6px;background:var(--pane-bg)}
-.mode-switch button {white-space:nowrap;border:1px solid transparent;background:transparent;padding:4px 7px;font-size:13px;min-height:30px}
-.mode-switch button[aria-pressed="true"] {background:var(--active-bg);border-color:var(--accent);font-weight:600}
-#dialog.text-workspace {box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;border-radius:0}
-#dialog.text-workspace[open] {display:flex;flex-direction:column;gap:6px;overflow:auto}
-.text-workspace .text-tools {align-self:flex-start;margin:0}
-.text-page-heading {display:flex;align-items:baseline;flex-wrap:wrap;gap:12px}
-.text-workspace .hint {margin:0}
+.mode-strip {display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;flex:none}
+.mode-guide-trigger {display:inline-flex;align-items:center;gap:4px;white-space:nowrap;padding:4px 2px;min-height:30px;background:transparent;border:1px solid transparent;font-size:12px;font-weight:600;color:var(--text)}
+.mode-guide-trigger span {display:inline-grid;place-items:center;width:15px;height:15px;border:1px solid currentColor;border-radius:50%;color:var(--muted);font-size:11px;line-height:1}
+.mode-switch {display:inline-flex;align-items:stretch;gap:2px;padding:2px;min-width:0;border:1px solid var(--border);border-radius:6px;background:var(--toolbar-bg)}
+.mode-switch button {white-space:nowrap;border:1px solid transparent;border-radius:4px;background:transparent;padding:4px 7px;font-size:13px;min-height:30px;font-weight:500}
+.mode-switch button[aria-pressed="true"] {background:var(--active-bg);color:var(--text);box-shadow:inset 0 -3px var(--accent)}
+@media (forced-colors:active) {.mode-switch button[aria-pressed="true"] {border-bottom:3px solid Highlight}}
+.mode-guide {position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(320px,calc(100vw - 16px));padding:12px 14px;background:var(--bar-bg);color:var(--text);border:1px solid var(--strong-border);border-radius:7px;box-shadow:0 4px 14px #0002;font-size:13px}
+.mode-guide p {margin:0 0 9px}
+.mode-guide dl {display:grid;grid-template-columns:max-content 1fr;gap:6px 10px;margin:0}
+.mode-guide dt {font-weight:600}
+.mode-guide dd {margin:0}
+#dialog.text-workspace {box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0}
+#dialog.text-workspace[open] {display:flex;flex-direction:column;overflow:auto}
+.text-workspace .dialog-title {flex:none;height:31px;margin:0;padding:0 8px;background:var(--pane-bg);border-bottom:1px solid var(--border)}
+.text-workspace .dialog-title h2 {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.text-mode-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;min-height:48px;flex:none;padding:6px 8px;border-bottom:1px solid var(--border)}
+.text-page-number {font-size:13px;white-space:nowrap;color:var(--muted)}
 .text-workspace .text-editor-layout {flex:1;min-height:180px;max-height:none}
+.text-workspace #text-editor-form {padding:10px 12px}
+.text-workspace #text-tool-help,.text-workspace #text-editor-form .hint {margin:0 0 10px;font-size:13px}
+.text-workspace .text-draft-actions {margin:0;padding-inline:12px;border-top:1px solid var(--border)}
+@media (max-width:460px) {
+  .mode-strip {gap:3px}
+  .mode-switch button {padding-inline:4px;white-space:normal;line-height:1.2}
+}
 @media (max-width:650px) {.text-workspace .text-editor-layout {grid-template-columns:minmax(0,1fr) minmax(145px,35%);gap:6px}}
 #pdf-save-status { flex: none; color: var(--text); font-weight: 600; font-size: 12px; }
 #pdf-save-status:empty { display:none; }
@@ -912,7 +930,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .reader-glyph::selection { background: #347cda66; color: transparent; }
 .reader-page-link { position: absolute; min-width: 0; padding: 0; border-radius: 0; opacity: 0; pointer-events: auto; }
 .reader-page-link:focus-visible { z-index: 2; opacity: 1; background: #347cda22; }
-.text-tools [aria-pressed="true"] { background: var(--active-bg); border-color: var(--focus-ring); }
 .text-draft-actions { position: sticky; bottom: 0; z-index: 2; background: var(--bar-bg); padding-block: 8px; }
 
 @media (max-width: 900px) {

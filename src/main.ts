@@ -1,3 +1,4 @@
+import {createModeStrip,updateModeStrip,dismissModeGuide} from './mode-strip';
 import {f} from './feature-text';
 import {r} from './reader-labels';
 import {retryBusy} from './ipc';
@@ -123,7 +124,8 @@ function toast(message: string, error = false) {
       n = document.createElement("p");
       n.className = "dialog-error";
       n.setAttribute("role", "alert");
-      d.prepend(n);
+      const modeBar=d.querySelector('.text-mode-toolbar');
+      if(modeBar)modeBar.after(n);else d.prepend(n);
     }
     n.textContent = message;
   }
@@ -131,7 +133,7 @@ function toast(message: string, error = false) {
 function shell() {
   document.querySelector("#app")!.innerHTML =
     t("ui000", { p0: localStorage.getItem("theme") ?? "light", p1: btn("open-project", t("ui001")), p2: btn("save-project", t("ui002"), "save"), p3: btn("help", t("ui003")), p4: btn("import", t("ui004"), "plus"), p5: btn("office", t("ui005"), "file"), p6: btn("merge-inbox", t("ui006"), "file", true), p7: btn("export", t("ui007"), "export"), p8: btn("cancel", t("ui008")) });
-  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('view-mode',f('view'))}${btn('organize-pages',f('organize'))}${btn('edit-text',f('editText'))}${btn('open-pending',f('pending'))}`);
+  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('open-pending',f('pending'))}`);
   document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
   compactToolbar();
   document.querySelector('header')!.insertAdjacentHTML('afterbegin',`<nav id="document-tabs" class="file-tabs" role="tablist" aria-label="${r('files')}"></nav>`);
@@ -158,6 +160,7 @@ function shell() {
         toast(String(err), true),
       );
   });
+  document.addEventListener('keydown',dismissModeGuide,true);
   document.addEventListener('pointerdown',event=>{const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open&&!menu.contains(event.target as Node))menu.open=false;});
   document.addEventListener("keydown", (e) => {
     const dialogOpen = $<HTMLDialogElement>('#dialog').open;
@@ -207,17 +210,13 @@ function shell() {
 function compactToolbar() {
   const toolbar=$('.primary-toolbar');
   const take=(name:string)=>document.querySelector<HTMLElement>(`[data-action="${name}"]`)!;
-  const open=take('open-pdf'),save=take('save-pdf'),view=take('view-mode'),organize=take('organize-pages'),edit=take('edit-text');
+  const open=take('open-pdf'),save=take('save-pdf');
   const commands=['save-pdf-as','open-pending','open-project','save-project','import','office','merge-inbox','export','help','settings'].map(take);
   const theme=$<HTMLSelectElement>('#theme');
   toolbar.innerHTML=`<button id="toggle-reader-nav" data-action="reader-nav" aria-controls="reader-navigation" aria-label="${r('navigation')}" title="${r('navigation')}">☰</button><span id="reader-file-name" class="reader-file-name"></span><div id="reader-controls-host"></div><button id="focus-reading" data-action="focus-reading" title="${r('focus')}" aria-label="${r('focus')}">⛶</button><details id="app-menu"><summary aria-label="${r('more')}" title="${r('more')}">⋯</summary><div class="app-menu-body"><label id="document-switch">${r('documents')}<select id="reader-document"></select></label><div id="app-menu-commands"></div><label id="reader-theme-label">${r('theme')}</label></div></details>`;
   const title=$('#reader-file-name');toolbar.insertBefore(open,title);toolbar.insertBefore(save,title);
-  const modes=document.createElement('div');
-  modes.className='mode-switch';
-  modes.setAttribute('role','group');
-  modes.append(view,edit,organize);
-  toolbar.insertBefore(modes,title);
-  modes.insertAdjacentHTML('afterend','<output id="pdf-save-status" role="status"></output>');
+  toolbar.prepend(createModeStrip('toolbar'));
+  save.insertAdjacentHTML('afterend','<output id="pdf-save-status" role="status"></output>');
   toolbar.insertBefore($('#toggle-reader-nav'),title);
   $('#app-menu-commands').append(...commands);
   $('#app-menu-commands').insertAdjacentHTML('beforeend',btn('default-viewer',r('defaultViewer')));
@@ -394,15 +393,12 @@ function render() {
   $('#document-switch').hidden=state.project.groups.length<2;
   $<HTMLSelectElement>('#reader-document').innerHTML=state.project.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===activeGroup?'selected':''}>${esc(g.name)}</option>`).join('');
   $('.app-shell').dataset.workspace=textPage?'text':state.document.mode==='view'?'view':'organize';
-  $('.brand span').textContent=f(textPage?'editText':state.document.mode==='view'?'view':'organize');
-  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'view-mode':f('view'),'organize-pages':f('organize'),'edit-text':f('editText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
-  for(const action of ['save-pdf','save-pdf-as','edit-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || (action==='edit-text'&&(!group?.pages.length||!state.document.capabilities.modify_text));}
-  $('.primary-toolbar .mode-switch').setAttribute('aria-label',f('documentModes'));
-  const canOrganize = state.document.capabilities.assemble || state.document.capabilities.annotate || !allPages().length;
-  $<HTMLButtonElement>('[data-action="organize-pages"]').disabled=!canOrganize;
-  for(const [action,active] of [['view-mode',state.document.mode==='view'],['edit-text',!!textPage],['organize-pages',state.document.mode==='edit' && !textPage]] as const){
-    $("[data-action="+action+"]").setAttribute('aria-pressed',String(active));
-  }
+  $('.brand span').textContent=f(textPage?'textMode':state.document.mode==='view'?'readingMode':'pagesMode');
+  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
+  for(const action of ['save-pdf','save-pdf-as'])$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length;
+  const canOrganize=state.document.capabilities.assemble || state.document.capabilities.annotate || !allPages().length;
+  updateModeStrip($('.primary-toolbar .mode-strip'),textPage?'text':state.document.mode==='view'?'reading':'pages',
+    !!group?.pages.length && state.document.capabilities.modify_text,canOrganize);
   if(textPage){
     $('#main').replaceChildren();
     selection();
@@ -677,6 +673,9 @@ function dialog(title: string, body: string, wide = false) {
     "strong-border",
     "border",
     "active-bg",
+    "pane-bg",
+    "toolbar-bg",
+    "accent",
     "focus-ring",
   ])
     d.style.setProperty("--" + key, theme.getPropertyValue("--" + key));
@@ -1033,7 +1032,7 @@ async function editPageText(page: Page, back?: () => void) {
     anchor=page.id;
     if(origin==='edit')render();
     const editor=await openTextEditor({
-      page,pageNumber:index+1,pageCount:group.pages.length,
+      page,documentName:state.tabs.find(tab=>tab.id===state.activeTab)?.name ?? group.name,pageNumber:index+1,pageCount:group.pages.length,
       canOrganize:state.document.capabilities.assemble || state.document.capabilities.annotate,
       call,change,dialog,notice:toast,
       navigate(mode){destination=mode;returnToPreview=false;},
@@ -1464,6 +1463,7 @@ async function action(name: string, el: HTMLElement) {
   }
 }
 function refreshLanguage() {
+  $('.primary-toolbar .mode-strip').replaceWith(createModeStrip('toolbar'));
   const translated=document.createElement('template');translated.innerHTML=t('ui000',Object.fromEntries(Array.from({length:9},(_,i)=>['p'+i,''])));
   document.querySelector('footer > span:nth-child(2)')!.textContent=translated.content.querySelector('footer > span:nth-child(2)')!.textContent;
   document.querySelector('footer label')!.firstChild!.textContent=translated.content.querySelector('footer label')!.firstChild!.textContent;

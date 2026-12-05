@@ -41,6 +41,18 @@ try {
   await click('.text-page-scroll');
   await waitFor("!document.querySelector('#text-controls').disabled");
   await evaluate("document.querySelector('#text-content').value='Three modes';document.querySelector('#text-x').value='40';document.querySelector('#text-y').value='75';document.querySelector('#text-width').value='0'");
+  await click('#dialog .mode-guide-trigger');
+  await waitFor("document.querySelector('#dialog .mode-guide:popover-open')");
+  await key('Escape','Escape',27);
+  await waitFor("!document.querySelector('.mode-guide:popover-open')");
+  await editor(current);
+  assert.equal(await evaluate("document.querySelector('#text-content').value"),'Three modes');
+  await click('#dialog .mode-guide-trigger');
+  await waitFor("document.querySelector('#dialog .mode-guide:popover-open')");
+  await click('#dialog .text-page-number');
+  await waitFor("!document.querySelector('.mode-guide:popover-open')");
+  await editor(current);
+  assert.equal(await evaluate("document.querySelector('#text-content').value"),'Three modes');
   await click('#text-organize-mode');
   await waitFor("document.querySelector('#dialog[open] .dialog-error')");
   assert.equal(await evaluate("document.querySelector('#text-content').value"),'Three modes');
