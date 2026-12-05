@@ -24,7 +24,7 @@ try {
  await evaluate("document.querySelector('[data-action=organize-pages]').click()");await wait("document.querySelector('.app-shell').dataset.mode==='edit'");
  await evaluate("document.querySelector('[data-action=edit-text]').click()");await wait("document.querySelector('#dialog').open && document.querySelectorAll('.text-region').length>=2");
  await evaluate("[...document.querySelectorAll('.text-region')].find(b=>!b.disabled).click()");await wait("!document.querySelector('#text-controls').disabled");
- await evaluate("const input=document.querySelector('#text-content');input.focus();input.select()");
+ await evaluate("const input=document.querySelector('.text-page #text-content');if(input!==document.activeElement) throw Error('Missing inline focus');input.select()");
  await send('Input.imeSetComposition',{text:'にほんご',selectionStart:4,selectionEnd:4});
  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});
  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});

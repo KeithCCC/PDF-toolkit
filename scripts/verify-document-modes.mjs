@@ -40,7 +40,9 @@ try {
   await editor(current);
   await click('.text-page-scroll');
   await waitFor("!document.querySelector('#text-controls').disabled");
-  await evaluate("document.querySelector('#text-content').value='Three modes';document.querySelector('#text-x').value='40';document.querySelector('#text-y').value='75';document.querySelector('#text-width').value='0'");
+  assert.ok(await evaluate("document.activeElement.matches('.text-page #text-content')"));
+  await send('Input.insertText',{text:'Three modes'});
+  await evaluate("document.querySelector('#text-x').value='40';document.querySelector('#text-y').value='75';document.querySelector('#text-width').value='0'");
   await click('#dialog .mode-guide-trigger');
   await waitFor("document.querySelector('#dialog .mode-guide:popover-open')");
   await key('Escape','Escape',27);
@@ -56,7 +58,13 @@ try {
   await click('#text-organize-mode');
   await waitFor("document.querySelector('#dialog[open] .dialog-error')");
   assert.equal(await evaluate("document.querySelector('#text-content').value"),'Three modes');
-  await evaluate("document.querySelector('#text-width').value='180';document.querySelector('#text-height').value='50'");
+  await evaluate("document.querySelector('#text-width').value='180';document.querySelector('#text-height').value='50';document.querySelector('#text-width').dispatchEvent(new Event('change',{bubbles:true}))");
+  await waitFor("document.querySelector('.inline-frame.projected svg text')?.textContent==='Three modes'");
+  const cropLine=await evaluate(`(()=>{
+    const text=document.querySelector('.inline-frame svg text'), r=document.querySelector('.text-page').getBoundingClientRect();
+    const point=new DOMPoint(text.x.baseVal[0].value,text.y.baseVal[0].value).matrixTransform(text.getScreenCTM());
+    return [{text:text.textContent,x:(point.x-r.left)*${group.pages[2].width}/r.width,y:(point.y-r.top)*${group.pages[2].height}/r.height}];
+  })()`);
   await click('.text-region:not(:disabled):not(.selected)');
   await waitFor("document.querySelector('#text-content').value==='東洋'");
   await click('.text-region[aria-label="Three modes"]');
@@ -70,6 +78,7 @@ try {
   await key('s','KeyS',83,2);
   await reading(3);
   await waitFor("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>!s.dirty).catch(()=>false)");
+  await promisify(execFile)('python',['scripts/verify-inline-output.py',group.pages[2].source_path,JSON.stringify(cropLine),'2'],{windowsHide:true});
   await action('edit-text');
   await editor(current);
   await click('#text-organize-mode');

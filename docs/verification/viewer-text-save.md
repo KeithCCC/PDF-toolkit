@@ -53,3 +53,9 @@ Logs, screenshots, synthetic PDFs and JSON reports are under ignored `output/ver
 ## Independent review
 
 A fresh-context review identified nine issues: draft loss, ignored cancellation, stale saved-box placement, lost signed-copy safeguards, protected View project initialization, missing-font portability, silent font substitution, nonuniform text transforms and missing viewer decorations. All were accepted and fixed with regression tests. Retesting additionally found native replacement ID reuse; IDs are now unique across saved generations and the selection regression passes. The review's broader PDF-corpus and installed-MSIX/accessibility limitations remain covered by the release gates above.
+
+## On-page text editing, December 2026
+
+The Windows reader acceptance suite clicks the PDF surface and enters text through WebView2. It checks that selecting a printed heading on a colored image removes its old ink while preserving background pixels, that a nearby second line remains selectable, and that an existing heading plus two new Japanese/Latin lines survive Ctrl+S and reopening. The visible SVG line origins are transformed into page points and compared with text origins from PyMuPDF. The allowed difference is one PDF point on each axis. The document-modes test repeats the comparison on a page with a nonzero CropBox origin and 90° rotation.
+
+Run the desktop checks with `powershell -NoProfile -File scripts/test-reader-ui.ps1 -Build`. The editing and applied views are captured in `output/verification/reader/02-inline-replacement.png`, `03-inline-japanese.png` and `03-japanese-addition.png`. The Chromium viewer-first checks exercise inline typing, Undo, native selection in an overflowing textarea, End/Home at a soft wrap, guide dismissal and suppression of late input during a pending commit. Native composition tests exercise uncommitted Japanese input and Ctrl+S; candidate-window placement requires observing the Windows IME.

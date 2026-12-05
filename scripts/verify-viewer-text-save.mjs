@@ -16,6 +16,26 @@ const run=async request=>{for(let i=0;i<150;i++){const r=await evaluate(`window.
 const click=async selector=>{await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);if(selector.includes('close-dialog')){await wait("!document.querySelector('#dialog').open");await evaluate('new Promise(requestAnimationFrame)');}};
 const wait=async(expression,description=expression)=>{for(let i=0;i<160;i++){if(await evaluate(expression))return;await new Promise(resolve=>setTimeout(resolve,100));}throw Error('Timeout: '+description+'; UI: '+await evaluate("JSON.stringify({notice:document.querySelector('#notice').textContent,error:document.querySelector('.dialog-error')?.textContent})"));};
 const stateExpr="window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state',locale:'en'}}).catch(()=>null)";
+const clickAt=async selector=>{
+ const point=await evaluate("(()=>{const r=document.querySelector("+JSON.stringify(selector)+").getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()");
+ for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});
+};
+// Sample the original printed heading, independently of the editing overlay.
+const headingPixels=()=>evaluate(`(()=>{
+ const img=document.querySelector('#text-page-image'), canvas=document.createElement('canvas');
+ canvas.width=595;canvas.height=842;
+ const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,595,842);
+ const {data}=ctx.getImageData(65,64,238,45);
+ let ink=0;for(let i=0;i<data.length;i+=4)if(data[i]<100&&data[i+1]<100&&data[i+2]<100)ink++;
+ return {ink,paper:[...data.slice(0,3)]};
+})()`);
+const lineOrigins=()=>evaluate(`(()=>{
+ const r=document.querySelector('.text-page').getBoundingClientRect();
+ return [...document.querySelectorAll('.inline-frame svg text')].filter(t=>t.textContent).map(t=>{
+   const p=new DOMPoint(t.x.baseVal[0].value,t.y.baseVal[0].value).matrixTransform(t.getScreenCTM());
+   return {text:t.textContent,x:(p.x-r.left)*595/r.width,y:(p.y-r.top)*842/r.height};
+ });
+})()`);
 const screenshot=async name=>{const shot=await send('Page.captureScreenshot',{format:'png'});writeFileSync(path.join(output,name),Buffer.from(shot.data,'base64'));};
 try {
  await send('Runtime.enable');await wait("!!window.__TAURI_INTERNALS__ && !!document.querySelector('.app-shell')");
@@ -34,19 +54,46 @@ try {
  state=await run({op:'state'});assert.equal(state.project.groups[0].pages[0].rotation,90);assert.equal(await run({op:'recovery_exists'}),false);evidence.push('Rotate then Save PDF: no settings, comparison or destination prompts; standalone saved state clean');
  await click('[data-action="edit-text"]');await wait("document.querySelector('#dialog').open && document.querySelectorAll('.text-region').length>=2",'text regions loaded');
  const labels=await evaluate("[...document.querySelectorAll('.text-region')].map(b=>({text:b.getAttribute('aria-label'),disabled:b.disabled}))");assert.ok(labels.some(l=>l.text==='Koharu native text'&&!l.disabled),JSON.stringify(labels));
- await click('.text-region[aria-label="Koharu native text"]');
- await evaluate(`document.querySelector('#text-content').value='Edited from Koharu';document.querySelector('#text-font').value='Helvetica';document.querySelector('#text-font').dispatchEvent(new Event('change'));document.querySelector('#text-size').value='24';document.querySelector('#text-width').value='350';document.querySelector('#text-height').value='80';document.querySelector('#text-bold').click();document.querySelector('#text-italic').click();document.querySelector('#text-editor-form').requestSubmit()`);
+ const beforeInk=await headingPixels();
+ assert.ok(beforeInk.ink>30);
+ const beforeImage=await evaluate("document.querySelector('#text-page-image').src");
+ await clickAt('.text-region[aria-label="Koharu native text"]');
+ await wait("document.activeElement.matches('.text-page #text-content') && !document.querySelector('.inline-frame.background-pending')");
+ assert.notEqual(await evaluate("document.querySelector('#text-page-image').src"),beforeImage);
+ const caret=await evaluate("({pos:document.activeElement.selectionStart,len:document.activeElement.value.length})");
+ assert.ok(caret.pos>0 && caret.pos<caret.len,'Clicking in the middle places the caret there');
+ await clickAt('.text-region[aria-label="Next line"]');
+ await wait("document.querySelector('#text-content').value==='Next line'");
+ await clickAt('.text-region[aria-label="Koharu native text"]');
+ await wait("document.querySelector('#text-content').value==='Koharu native text' && !document.querySelector('.inline-frame.background-pending')");
+ const maskedInk=await headingPixels();
+ assert.equal(maskedInk.ink,0);
+ assert.deepEqual(maskedInk.paper,beforeInk.paper);
+ await evaluate("document.activeElement.select()");
+ await send('Input.insertText',{text:'Edited from Koharu'});
+ await evaluate(`document.querySelector('#text-font').value='Helvetica';document.querySelector('#text-font').dispatchEvent(new Event('change'));document.querySelector('#text-size').value='24';document.querySelector('#text-width').value='350';document.querySelector('#text-height').value='80';document.querySelector('#text-bold').click();document.querySelector('#text-italic').click()`);
+ await wait("document.querySelector('.inline-frame.projected svg text')?.textContent==='Edited from Koharu'");
+ const previewLines=await lineOrigins();
+ await screenshot('02-inline-replacement.png');
+ await evaluate("document.querySelector('#text-editor-form').requestSubmit()");
  await wait(`${stateExpr}.then(s=>s&&s.project.groups[0].pages[0].text_edits.replacements.length===1)`,'native text edit applied');
  await wait("document.querySelector('#text-controls').disabled");await screenshot('02-native-text-edit.png');
  await evaluate('new Promise(requestAnimationFrame)');
  const point=await evaluate("(()=>{const r=document.querySelector('.text-page').getBoundingClientRect();return {x:r.left+r.width*.2,y:r.top+r.height*.4}})()");
  await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
  await wait("!document.querySelector('#text-controls').disabled");
- await evaluate(`document.querySelector('#text-content').value='追加した日本語\\nSecond line';document.querySelector('#text-font').value='noto-sans-jp';document.querySelector('#text-font').dispatchEvent(new Event('change'));document.querySelector('#text-size').value='18';document.querySelector('#text-width').value='300';document.querySelector('#text-height').value='100';document.querySelector('#text-align').value='center';document.querySelector('#text-editor-form').requestSubmit()`);
+ assert.ok(await evaluate("document.activeElement.matches('.text-page #text-content')"));
+ await evaluate("document.querySelector('#text-font').value='noto-sans-jp';document.querySelector('#text-size').value='18';document.querySelector('#text-width').value='300';document.querySelector('#text-height').value='100';document.querySelector('#text-align').value='center';document.querySelector('#text-align').dispatchEvent(new Event('change',{bubbles:true}))");
+ await send('Input.insertText',{text:'追加した日本語\nSecond line'});
+ await wait("document.querySelectorAll('.inline-frame.projected svg text').length===2");
+ previewLines.push(...await lineOrigins());
+ await screenshot('03-inline-japanese.png');
+ await evaluate("document.querySelector('#text-editor-form').requestSubmit()");
  await wait(`${stateExpr}.then(s=>s&&s.project.groups[0].pages[0].text_edits.boxes.length===1)`,'Japanese multiline addition applied');await wait("document.querySelector('#text-controls').disabled");await wait("document.querySelector('.text-region[aria-label^=\"追加した日本語\"]') && document.querySelector('#text-page-image').complete");await screenshot('03-japanese-addition.png');await click('#dialog [data-action="close-dialog"]');
  await send('Input.dispatchKeyEvent',{type:'keyDown',modifiers:2,key:'s',code:'KeyS',windowsVirtualKeyCode:83});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'s',code:'KeyS',windowsVirtualKeyCode:83});
  await wait(`${stateExpr}.then(s=>s&&!s.dirty)`,'Ctrl+S saves both text changes');evidence.push('Existing text changed with size/bold/italic; searchable Japanese multiline box added; Ctrl+S saved both');
  await click('[data-action="view-mode"]');await wait("document.querySelector('.app-shell').dataset.mode==='view' && document.querySelectorAll('.reader-paper img').length>0");await screenshot('04-edited-viewer.png');
+ await new Promise((resolve,reject)=>execFile('python',['scripts/verify-inline-output.py',originalPath,JSON.stringify(previewLines)],{windowsHide:true},(err,stdout,stderr)=>err?reject(Error(stderr||err.message)):(console.log(stdout.trim()),resolve())));
  const beforeCopy=readFileSync(originalPath);state=await run({op:'state'});const copyPath=path.join(output,'saved-copy.pdf');
  const candidate=await run({op:'prepare_document_save',saveAs:true});assert.equal(candidate.needsPath,true);await run({op:'commit_document_save',token:candidate.token,path:copyPath,overwrite:true});assert.deepEqual(readFileSync(originalPath),beforeCopy);
  await click('[data-action="organize-pages"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");state=await run({op:'state'});assert.equal(state.document.outputs[state.project.groups[0].id].destination.canonical_path.replace(/^\\\\\?\\/,'').toLowerCase(),copyPath.toLowerCase());

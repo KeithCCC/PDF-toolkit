@@ -15,7 +15,12 @@ output.mkdir(parents=True, exist_ok=True)
 
 doc = pdf.open()
 page = doc.new_page(width=595, height=842)
+# A colored background reveals any destructive mask behind editable text.
+page.draw_rect(pdf.Rect(55, 60, 315, 115), color=None, fill=(0.76, 0.88, 0.96))
+band = pdf.Pixmap(pdf.csRGB, 2, 1, bytes([198, 225, 238, 222, 244, 209]), False)
+page.insert_image(pdf.Rect(60, 64, 310, 112), stream=band.tobytes("png"), keep_proportion=False)
 page.insert_text((72, 100), "Koharu native text", fontsize=22)
+page.insert_text((72, 125), "Next line", fontsize=12)
 page.insert_text((72, 160), "Japanese: 日本語の文書", fontname="Noto",
                  fontfile=str(root / "assets/fonts/NotoSansJP.ttf"), fontsize=18)
 page.draw_rect(pdf.Rect(60, 210, 535, 720), color=(0.2, 0.4, 0.8))

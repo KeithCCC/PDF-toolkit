@@ -98,10 +98,28 @@ function mock(language,office) {
           }));
           return {matches,nextPage:end<request.end?end:null};
         }
+        case 'layout_text_draft':{
+          const {text,style,width,height}=request.box, advance=style.font_size/2;
+          const rows=[];let start=0, line='';
+          const finish=()=>{
+            rows.push({text:line,start,x:0,baseline:style.font_size*(1+rows.length*1.35),advances:[0,...[...line].map((_,i)=>(i+1)*advance)]});
+            start+=line.length;line='';
+          };
+          for(const ch of text){
+            if(ch==='\n'){finish();start++;continue;}
+            if((line.length+1)*advance>width)finish();
+            line+=ch;
+          }
+          finish();
+          if(rows.length*style.font_size*1.35>height)throw Error('Text overflows the box');
+          return rows;
+        }
+        case 'render_text_edit_background':return bitmap('white');
         case 'available_fonts':return [{id:'Helvetica',family:'Helvetica'},{id:'noto-sans-jp',family:'Noto Sans JP'}];
         case 'inspect_text':return {regions:[],edits:page.text_edits,unresolvedFonts:[]};
         case 'upsert_text_box':
         case 'delete':
+          if(op==='upsert_text_box' && window.viewerTest.delayCommit)await new Promise(resolve=>window.viewerTest.finishCommit=resolve);
           d.undo.push(structuredClone(d.groups));
           if(op==='delete'){
             window.viewerTest.deleted=request.ids;
@@ -213,7 +231,30 @@ try{
     surface.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.x+60,clientY:r.y+60}));
   })()`);
   await wait("!document.querySelector('#text-controls').disabled");
-  await evaluate("document.querySelector('#text-content').value='Draft before opening guide'");
+  assert.equal(await evaluate("document.activeElement.matches('.text-page #text-content')"),true,'Clicking the PDF must focus the on-page text editor');
+  // Invalid/overflowing drafts display the native, scrollable textarea. Keep its native hit testing.
+  await send('Input.insertText',{text:Array.from({length:30},(_,i)=>'line '+i).join(String.fromCharCode(10))});
+  await wait("document.querySelector('#text-layout-note').textContent.includes('overflows')");
+  const lastLine=await evaluate("(()=>{const input=document.querySelector('#text-content');input.scrollTop=input.scrollHeight;const r=input.getBoundingClientRect();return {x:r.left+8,y:r.bottom-8}})()");
+  for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...lastLine});
+  assert.ok(await evaluate("document.querySelector('#text-content').selectionStart>160"),'Pointer selects the visible scrolled line');
+  await evaluate("document.querySelector('#text-content').value='';document.querySelector('#text-content').dispatchEvent(new Event('input'))");
+  await send('Input.insertText',{text:'1234567890'.repeat(4)});
+  await wait("document.querySelectorAll('.inline-frame.projected svg text').length===2");
+  await evaluate("document.activeElement.setSelectionRange(5,5)");
+  await key('End','End',35);
+  assert.equal(await evaluate("document.activeElement.selectionStart"),30);
+  await key('Home','Home',36);
+  assert.equal(await evaluate("document.activeElement.selectionStart"),0,'Home returns to the start of the same visual row');
+  await evaluate("document.querySelector('#text-content').value='';document.querySelector('#text-content').dispatchEvent(new Event('input'))");
+  const startTyping=await evaluate("viewerTest.operations.length");
+  await send('Input.insertText',{text:'on-page input'});
+  assert.equal(await evaluate("document.activeElement.value"),'on-page input');
+  await wait("document.querySelector('.inline-frame.projected svg text')?.textContent==='on-page input'");
+  assert.deepEqual(await evaluate("viewerTest.operations.slice("+startTyping+").filter(op=>['thumbnail','upsert_text_box','apply_text_edit'].includes(op))"),[]);
+  await key('z','KeyZ',90,2);
+  assert.equal(await evaluate("document.activeElement.value"),'');
+  await send('Input.insertText',{text:'Draft before opening guide'});
   await checkGuide('#dialog','text');
   assert.equal(await evaluate("document.querySelector('#text-content').value"),'Draft before opening guide');
   assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
@@ -225,7 +266,13 @@ try{
   })()`);
   assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
   await evaluate("document.querySelector('#text-content').dispatchEvent(new CompositionEvent('compositionend'))");
+  await evaluate("viewerTest.delayCommit=true;document.querySelector('#text-content').focus()");
   await key('Escape','Escape',27);
+  await wait("typeof viewerTest.finishCommit==='function'");
+  assert.equal(await evaluate("document.querySelector('#text-content').readOnly"),true);
+  await send('Input.insertText',{text:'late'});
+  assert.equal(await evaluate("document.querySelector('#text-content').value"),'IME 日本語');
+  await evaluate("viewerTest.delayCommit=false;viewerTest.finishCommit()");
   await wait("!document.querySelector('#dialog').open && document.querySelector('.page-card.selected') && document.querySelector('#pdf-save-status').textContent.length");
   await evaluate("document.querySelector('.page-card.selected').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
   await wait("document.querySelector('.preview-paper img').src.includes('red')");

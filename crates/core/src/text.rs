@@ -48,6 +48,16 @@ pub struct TextBox {
     pub style: TextStyle,
 }
 impl TextBox {
+    pub fn validate_page_bounds(&self, width: f32, height: f32) -> Result<()> {
+        ensure!(
+            self.x + self.width <= width + 0.1 && self.y + self.height <= height + 0.1,
+            crate::i18n::choose(
+                "テキストボックスがページの範囲外です",
+                "Text box extends beyond the page"
+            )
+        );
+        Ok(())
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.id.is_empty()
@@ -562,24 +572,114 @@ impl Engine {
     }
 }
 
-type EncodedFont = (ObjectId, BTreeMap<char, u16>, BTreeMap<char, f32>);
-fn font_resource(doc: &mut Document, font: &ResolvedFont, text: &str) -> Result<EncodedFont> {
+fn text_widths(font: &ResolvedFont, text: &str) -> Result<BTreeMap<char, f32>> {
+    let chars: std::collections::BTreeSet<char> =
+        text.chars().filter(|c| !c.is_control()).collect();
+    match font {
+        ResolvedFont::Builtin(name) => Ok(chars
+            .into_iter()
+            .map(|c| (c, crate::font_metrics::builtin_width(name, c)))
+            .collect()),
+        ResolvedFont::TrueType(bytes) => {
+            let face = ttf_parser::Face::parse(bytes, 0)?;
+            chars
+                .into_iter()
+                .map(|c| {
+                    let glyph = face.glyph_index(c).context("Font missing character")?;
+                    let advance = face.glyph_hor_advance(glyph).unwrap_or(face.units_per_em());
+                    Ok((
+                        c,
+                        f32::from(advance) * 1000. / f32::from(face.units_per_em()),
+                    ))
+                })
+                .collect()
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct TextLine {
+    pub text: String,
+    pub start: usize,
+    pub x: f32,
+    pub baseline: f32,
+    /// Caret positions at Unicode scalar boundaries, relative to the start of the line.
+    pub advances: Vec<f32>,
+}
+
+pub fn layout_text_draft(b: &TextBox) -> Result<Vec<TextLine>> {
+    b.validate()?;
+    let font = fonts::resolve_font(&b.style, &b.text)?;
+    layout_lines(b, &text_widths(&font, &b.text)?)
+}
+
+fn layout_lines(b: &TextBox, widths: &BTreeMap<char, f32>) -> Result<Vec<TextLine>> {
+    let size = b.style.font_size;
+    let step = size * 1.35;
+    let new_line = |start, number: usize| TextLine {
+        text: String::new(),
+        start,
+        x: 0.,
+        baseline: size + number as f32 * step,
+        advances: vec![0.],
+    };
+    let mut lines = Vec::new();
+    let mut line = new_line(0, 0);
+    let mut offset = 0;
+    for ch in b.text.replace("\r\n", "\n").replace('\r', "\n").chars() {
+        if ch == '\n' {
+            offset += 1;
+            lines.push(line);
+            line = new_line(offset, lines.len());
+            continue;
+        }
+        let advance = widths[&ch] * size / 1000.;
+        ensure!(advance <= b.width, "A character is wider than the text box");
+        if line.advances.last().unwrap() + advance > b.width {
+            lines.push(line);
+            line = new_line(offset, lines.len());
+        }
+        line.text.push(ch);
+        line.advances.push(line.advances.last().unwrap() + advance);
+        offset += ch.len_utf16();
+    }
+    lines.push(line);
+    ensure!(
+        lines.len() as f32 * step <= b.height + 0.1,
+        crate::i18n::choose(
+            "文字が収まりません。枠を広げるか文字サイズを小さくしてください",
+            "Text overflows the box. Enlarge it or reduce the font size"
+        )
+    );
+    for line in &mut lines {
+        let space = b.width - line.advances.last().unwrap();
+        line.x = match b.style.alignment.as_str() {
+            "center" => space / 2.,
+            "right" => space,
+            _ => 0.,
+        };
+    }
+    Ok(lines)
+}
+
+fn font_resource(
+    doc: &mut Document,
+    font: &ResolvedFont,
+    text: &str,
+    widths: &BTreeMap<char, f32>,
+) -> Result<(ObjectId, BTreeMap<char, u16>)> {
     let chars: std::collections::BTreeSet<_> = text.chars().filter(|c| !c.is_control()).collect();
     let mut codes = BTreeMap::new();
-    let mut widths = BTreeMap::new();
     match font {
         ResolvedFont::Builtin(name) => {
             for c in chars {
                 codes.insert(c, c as u16);
-                let width = crate::font_metrics::builtin_width(name, c);
-                widths.insert(c, width);
             }
             let id=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>Object::Name(name.as_bytes().to_vec()),"Encoding"=>"WinAnsiEncoding"});
-            Ok((id, codes, widths))
+            Ok((id, codes))
         }
         ResolvedFont::TrueType(bytes) => {
             let face = ttf_parser::Face::parse(bytes, 0)?;
-            let unit = face.units_per_em() as f32;
             let mut gids = vec![0u8, 0];
             let mut w = vec![];
             let mut cmap=String::from("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def /CMapName /KoharuUnicode def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n");
@@ -590,11 +690,8 @@ fn font_resource(doc: &mut Document, font: &ResolvedFont, text: &str) -> Result<
                     let code = (*i + 1) as u16;
                     let glyph = face.glyph_index(*c).context("Font missing character")?;
                     gids.extend_from_slice(&glyph.0.to_be_bytes());
-                    let width = face.glyph_hor_advance(glyph).unwrap_or(face.units_per_em()) as f32
-                        * 1000.
-                        / unit;
+                    let width = widths[c];
                     codes.insert(*c, code);
-                    widths.insert(*c, width);
                     w.push(Object::Integer(code as i64));
                     w.push(Object::Array(vec![num(width)]));
                     let mut buffer = [0u16; 2];
@@ -627,66 +724,35 @@ fn font_resource(doc: &mut Document, font: &ResolvedFont, text: &str) -> Result<
             };
             let name = format!("Koharu{}", &digest(bytes)[..12]);
             let bbox = face.global_bounding_box();
+            let unit = face.units_per_em() as f32;
             let scale = |v: i16| num(v as f32 * 1000. / unit);
             let desc=doc.add_object(dictionary!{"Type"=>"FontDescriptor","FontName"=>Object::Name(name.as_bytes().to_vec()),"Flags"=>32,"FontBBox"=>vec![scale(bbox.x_min),scale(bbox.y_min),scale(bbox.x_max),scale(bbox.y_max)],"ItalicAngle"=>0,"Ascent"=>scale(face.ascender()),"Descent"=>scale(face.descender()),"CapHeight"=>scale(face.ascender()),"StemV"=>80,"FontFile2"=>file_id});
             let gid_id = doc.add_object(Stream::new(dictionary! {}, gids));
             let unicode = doc.add_object(Stream::new(dictionary! {}, cmap.into_bytes()));
             let descendant=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"CIDFontType2","BaseFont"=>Object::Name(name.as_bytes().to_vec()),"CIDSystemInfo"=>dictionary!{"Registry"=>Object::string_literal("Adobe"),"Ordering"=>Object::string_literal("Identity"),"Supplement"=>0},"FontDescriptor"=>desc,"CIDToGIDMap"=>gid_id,"W"=>w});
             let id=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type0","BaseFont"=>Object::Name(name.into_bytes()),"Encoding"=>"Identity-H","DescendantFonts"=>vec![Object::Reference(descendant)],"ToUnicode"=>unicode});
-            Ok((id, codes, widths))
+            Ok((id, codes))
         }
     }
 }
 fn append_box(doc: &mut Document, page: ObjectId, b: &TextBox) -> Result<SavedBox> {
     b.validate()?;
     let c = crop(doc, page)?;
-    ensure!(
-        b.x + b.width <= c[2] - c[0] + 0.1 && b.y + b.height <= c[3] - c[1] + 0.1,
-        crate::i18n::choose(
-            "テキストボックスがページの範囲外です",
-            "Text box extends beyond the page"
-        )
-    );
+    b.validate_page_bounds(c[2] - c[0], c[3] - c[1])?;
     let font = fonts::resolve_font(&b.style, &b.text)?;
-    let (font_id, codes, widths) = font_resource(doc, &font, &b.text)?;
+    let widths = text_widths(&font, &b.text)?;
+    let lines = layout_lines(b, &widths)?;
+    let (font_id, codes) = font_resource(doc, &font, &b.text, &widths)?;
     let two_bytes = matches!(font, ResolvedFont::TrueType(_));
     let size = b.style.font_size;
-    let line_height = size * 1.35;
-    let mut lines = vec![String::new()];
-    let mut width = 0.;
-    for ch in b.text.replace("\r\n", "\n").replace('\r', "\n").chars() {
-        if ch == '\n' {
-            lines.push(String::new());
-            width = 0.;
-            continue;
-        }
-        let advance = widths.get(&ch).copied().context("No character metric")? * size / 1000.;
-        ensure!(advance <= b.width, "A character is wider than the text box");
-        if width + advance > b.width {
-            lines.push(String::new());
-            width = 0.;
-        }
-        lines.last_mut().unwrap().push(ch);
-        width += advance;
-    }
-    ensure!(
-        lines.len() as f32 * line_height <= b.height + 0.1,
-        crate::i18n::choose(
-            "文字が収まりません。枠を広げるか文字サイズを小さくしてください",
-            "Text overflows the box. Enlarge it or reduce the font size"
-        )
-    );
     let rgb = rgb(&b.style.color)?;
     let mut operations = vec![Operation::new("rg", rgb.map(num).to_vec())];
-    for (i, line) in lines.iter().enumerate() {
-        let w: f32 = line.chars().map(|c| widths[&c] * size / 1000.).sum();
-        let x = match b.style.alignment.as_str() {
-            "center" => (b.width - w) / 2.,
-            "right" => b.width - w,
-            _ => 0.,
-        };
-        let y = b.height - size - i as f32 * line_height;
+    for line in lines {
+        let w = line.advances.last().unwrap();
+        let x = line.x;
+        let y = b.height - line.baseline;
         let encoded: Vec<u8> = line
+            .text
             .chars()
             .flat_map(|c| {
                 if two_bytes {

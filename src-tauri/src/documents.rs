@@ -290,7 +290,7 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             })))
         }
         "available_fonts" => Ok(Some(json!(pdf_toolkit_core::fonts::available_fonts()?))),
-        "inspect_text" => {
+        "inspect_text" | "render_text_edit_background" | "layout_text_draft" => {
             let p = s
                 .project
                 .groups
@@ -299,9 +299,36 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
                 .find(|p| Some(p.id.as_str()) == v["pageId"].as_str())
                 .context("Page missing")?;
             anyhow::ensure!(
-                s.edit_initialized && s.document.capabilities.modify_text,
+                s.edit_initialized
+                    && s.document.mode == DocumentMode::Edit
+                    && s.document.capabilities.modify_text,
                 "Switch to permitted Edit mode"
             );
+            if op == "layout_text_draft" {
+                let b: TextBox = serde_json::from_value(v["box"].clone())?;
+                b.validate_page_bounds(p.width, p.height)?;
+                return Ok(Some(json!(pdf_toolkit_core::text::layout_text_draft(&b)?)));
+            }
+            if op == "render_text_edit_background" {
+                let target = &v["target"];
+                let mut edits = if v["originalText"] == true {
+                    PageTextEdits::default()
+                } else {
+                    p.text_edits.clone()
+                };
+                if let Some(id) = target["boxId"].as_str() {
+                    anyhow::ensure!(edits.boxes.iter().any(|b| b.id == id), "Text box missing");
+                    edits.boxes.retain(|b| b.id != id);
+                } else {
+                    let mut edit: TextEdit = serde_json::from_value(target.clone())?;
+                    edit.replacement.text.clear();
+                    edits.replacements.retain(|old| old.locator != edit.locator);
+                    edits.replacements.push(edit);
+                }
+                let bytes = e.apply_page_text_edits(&s.sources[&p.source], p.index, &edits)?;
+                let width = v["width"].as_i64().unwrap_or(1400).clamp(64, 4096) as i32;
+                return Ok(Some(json!(uri(e.render(&bytes, p.index, width, true)?))));
+            }
             let regions = e.inspect_text(&s.sources[&p.source], p.index)?;
             Ok(Some(
                 json!({"regions":regions,"edits":p.text_edits,"unresolvedFonts":unresolved_fonts(&s.project)}),

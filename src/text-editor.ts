@@ -1,6 +1,7 @@
 import {createModeStrip,updateModeStrip} from './mode-strip';
 import { f } from './feature-text';
 import { getLocale } from './i18n/index';
+import { mountInlineText } from './inline-text';
 import { pagePoint } from './document';
 export type TextStyle={ font_family: string; font_size: number; bold: boolean; italic: boolean; underline: boolean; color: string; alignment: string ;};
 export type TextBox={ id: string; text: string; x: number; y: number; width: number; height: number; style: TextStyle ;};
@@ -13,7 +14,7 @@ const escape=(s: unknown) => String(s??'').replace(/[&<>"']/g,c => ({ '&': '&amp
 export async function openTextEditor(c: Context) {
   const [fonts]=await Promise.all([c.call<Font[]>({ op: 'available_fonts' })]);
   const page=c.page; let selection: { kind: 'new'|'native'|'pending'; box: TextBox; locator?: Locator ;}|null=null;
-  const d=c.dialog(c.documentName,`<div class="text-mode-toolbar"><span class="text-page-number">${f('page')} ${c.pageNumber} / ${c.pageCount}</span></div><div id="text-font-repair" hidden></div><div class="text-editor-layout"><div class="text-page-scroll"><div class="text-page" style="aspect-ratio:${page.width}/${page.height}"><img id="text-page-image" alt="PDF"><div id="text-regions"></div></div></div><form id="text-editor-form"><p id="text-tool-help">${f('selectText')}</p>${page.rotation % 360 ? `<p class="hint">${f('originalOrientation')}</p>` : ''}<fieldset id="text-controls" disabled><label>${f('text')}<textarea id="text-content" rows="5"></textarea></label><label>${f('font')}<select id="text-font">${[...new Map(fonts.map(font => [font.id,font])).values()].map(font => `<option value="${escape(font.id)}">${escape(font.family)}</option>`).join('')}</select></label><label>${f('size')}<input id="text-size" type="number" min="6" max="144" step="0.5"></label><div class="text-style-checks">${(['bold','italic','underline'] as const).map(k => `<label><input type="checkbox" id="text-${k}">${f(k)}</label>`).join('')}</div><p id="text-font-note" class="hint"></p><div class="text-geometry">${(['x','y','width','height'] as const).map(k => `<label>${f(k)} (pt)<input id="text-${k}" type="number" step="0.1" min="${k==='width'||k==='height'? 10:0}" max="3000"></label>`).join('')}</div><label>${f('color')}<input id="text-color" type="color"></label><label>${f('align')}<select id="text-align">${(['left','center','right'] as const).map(k => `<option value="${k}">${f(k)}</option>`).join('')}</select></label><div class="dialog-actions"><button type="button" id="text-delete">${f('remove')}</button><button type="submit" class="primary">${f('apply')}</button></div></fieldset></form></div><div class="dialog-actions text-draft-actions"><button type="button" id="text-discard-input">${f('discardInput')}</button><button type="button" id="text-apply-close" class="primary">${f('applyClose')}</button></div>`,true);
+  const d=c.dialog(c.documentName,`<div class="text-mode-toolbar"><span class="text-page-number">${f('page')} ${c.pageNumber} / ${c.pageCount}</span></div><div id="text-font-repair" hidden></div><div class="text-editor-layout"><div class="text-page-scroll"><div class="text-page" style="aspect-ratio:${page.width}/${page.height}"><img id="text-page-image" alt="PDF"><div id="text-regions"></div><div class="inline-frame" hidden><svg aria-hidden="true" preserveAspectRatio="none"></svg><textarea id="text-content" aria-label="${f('inlineText')}" spellcheck="false"></textarea><span class="inline-resize" aria-hidden="true"></span></div></div></div><form id="text-editor-form"><p id="text-tool-help">${f('selectText')}</p>${page.rotation % 360 ? `<p class="hint">${f('originalOrientation')}</p>` : ''}<p id="text-layout-note" role="status"></p><fieldset id="text-controls" disabled><label>${f('font')}<select id="text-font">${[...new Map(fonts.map(font => [font.id,font])).values()].map(font => `<option value="${escape(font.id)}">${escape(font.family)}</option>`).join('')}</select></label><label>${f('size')}<input id="text-size" type="number" min="6" max="144" step="0.5"></label><div class="text-style-checks">${(['bold','italic','underline'] as const).map(k => `<label><input type="checkbox" id="text-${k}">${f(k)}</label>`).join('')}</div><p id="text-font-note" class="hint"></p><div class="text-geometry">${(['x','y','width','height'] as const).map(k => `<label>${f(k)} (pt)<input id="text-${k}" type="number" step="0.1" min="${k==='width'||k==='height'? 10:0}" max="3000"></label>`).join('')}</div><label>${f('color')}<input id="text-color" type="color"></label><label>${f('align')}<select id="text-align">${(['left','center','right'] as const).map(k => `<option value="${k}">${f(k)}</option>`).join('')}</select></label><div class="dialog-actions"><button type="button" id="text-delete">${f('remove')}</button><button type="submit" class="primary">${f('apply')}</button></div></fieldset></form></div><div class="dialog-actions text-draft-actions"><button type="button" id="text-discard-input">${f('discardInput')}</button><button type="button" id="text-apply-close" class="primary">${f('applyClose')}</button></div>`,true);
   const $=<T extends HTMLElement=HTMLElement>(selector: string) => d.querySelector<T>(selector)!;
   d.classList.add('text-workspace');
   const modes=createModeStrip('editor');
@@ -23,6 +24,33 @@ export async function openTextEditor(c: Context) {
   const image=$<HTMLImageElement>('#text-page-image'); const surface=$('.text-page'); const overlays=$('#text-regions');
   let data: { regions: Region[]; edits: TextEdits; unresolvedFonts:string[] ;}; let live=true; let applying=false; let saving=false; let composing=false; let selectionBaseline="";const nativeIds=new Map<string,string>();const nativeId=(r:Region)=>{const key=JSON.stringify(r.locator);if(!nativeIds.has(key))nativeIds.set(key,crypto.randomUUID());return nativeIds.get(key)!;};
   const read=() => { if(!selection) return null; const b=structuredClone(selection.box); b.text=$<HTMLTextAreaElement>('#text-content').value; for(const k of ['x','y','width','height'] as const) b[k]=Number($<HTMLInputElement>('#text-'+k).value); b.style={ font_family: $<HTMLSelectElement>('#text-font').value,font_size: Number($<HTMLInputElement>('#text-size').value),bold: $<HTMLInputElement>('#text-bold').checked,italic: $<HTMLInputElement>('#text-italic').checked,underline: $<HTMLInputElement>('#text-underline').checked,color: $<HTMLInputElement>('#text-color').value,alignment: $<HTMLSelectElement>('#text-align').value }; return b; };
+  const input=$<HTMLTextAreaElement>('#text-content'), frame=$('.inline-frame');
+  const inline=mountInlineText(surface,page,read,
+    box=>c.call({op:'layout_text_draft',pageId:page.id,box}),
+    box=>{for(const k of ['x','y','width','height'] as const)$<HTMLInputElement>('#text-'+k).value=box[k].toFixed(1);});
+  let backgroundGeneration=0, fullImage='', sourceOnly=false;
+  async function showBackground(item:NonNullable<typeof selection>){
+    const generation=++backgroundGeneration;
+    frame.classList.remove('background-pending','background-failed');
+    if(item.kind==='new' || (sourceOnly && item.kind==='pending')){image.src=fullImage;return;}
+    frame.classList.add('background-pending');
+    const target=item.kind==='pending'?{boxId:item.box.id}:{locator:item.locator,replacement:item.box};
+    try {
+      const url=await c.call<string>({op:'render_text_edit_background',pageId:page.id,target,width:1400,originalText:sourceOnly});
+      const prepared=new Image();
+      prepared.src=url;
+      await prepared.decode();
+      if(!live || generation!==backgroundGeneration)return;
+      image.src=url;
+      frame.classList.remove('background-pending');
+    } catch(error) {
+      if(!live || generation!==backgroundGeneration)return;
+      image.src=fullImage;
+      frame.classList.remove('background-pending');
+      frame.classList.add('background-failed');
+      c.notice(String(error),true);
+    }
+  }
   const styles=() => {
     const id=$<HTMLSelectElement>('#text-font').value;
     const faces=fonts.filter(font=>font.id===id);
@@ -36,17 +64,29 @@ export async function openTextEditor(c: Context) {
     }
     $('#text-font-note').textContent=unavailable?f('fontUnavailable'):'';
   };
-  const selectNow=(item: NonNullable<typeof selection>) => { selection=item; $<HTMLFieldSetElement>('#text-controls').disabled=false; const b=item.box; $<HTMLTextAreaElement>('#text-content').value=b.text; for(const k of ['x','y','width','height'] as const) $<HTMLInputElement>('#text-'+k).value=String(Math.round(b[k]*10)/10); $<HTMLSelectElement>('#text-font').value=b.style.font_family; if(!$<HTMLSelectElement>('#text-font').value) { const option=new Option(b.style.font_family+' ('+f('fontUnavailable')+')',b.style.font_family);$<HTMLSelectElement>('#text-font').add(option);$<HTMLSelectElement>('#text-font').value=b.style.font_family; } $<HTMLInputElement>('#text-size').value=String(b.style.font_size); for(const k of ['bold','italic','underline'] as const) $<HTMLInputElement>('#text-'+k).checked=b.style[k]; $<HTMLInputElement>('#text-color').value=b.style.color; $<HTMLSelectElement>('#text-align').value=b.style.alignment; styles(); selectionBaseline=JSON.stringify(read()); draw(); };
-  const focusText=()=>$<HTMLTextAreaElement>('#text-content').focus({preventScroll:true});
-  async function select(item:NonNullable<typeof selection>){
-    if(applying)return;
+  const selectNow=(item: NonNullable<typeof selection>) => { selection=item; $<HTMLFieldSetElement>('#text-controls').disabled=false; const b=item.box; $<HTMLTextAreaElement>('#text-content').value=b.text; for(const k of ['x','y','width','height'] as const) $<HTMLInputElement>('#text-'+k).value=String(Math.round(b[k]*10)/10); $<HTMLSelectElement>('#text-font').value=b.style.font_family; if(!$<HTMLSelectElement>('#text-font').value) { const option=new Option(b.style.font_family+' ('+f('fontUnavailable')+')',b.style.font_family);$<HTMLSelectElement>('#text-font').add(option);$<HTMLSelectElement>('#text-font').value=b.style.font_family; } $<HTMLInputElement>('#text-size').value=String(b.style.font_size); for(const k of ['bold','italic','underline'] as const) $<HTMLInputElement>('#text-'+k).checked=b.style[k]; $<HTMLInputElement>('#text-color').value=b.style.color; $<HTMLSelectElement>('#text-align').value=b.style.alignment; styles(); selectionBaseline=JSON.stringify(read()); inline.update(); draw(); void showBackground(item); };
+  const focusText=()=>input.focus({preventScroll:true});
+  async function select(item:NonNullable<typeof selection>,event:MouseEvent){
+    if(applying||composing)return;
     if(selection?.box.id!==item.box.id){
       if(!await commitDraft())return;
       selectNow(item);
     }
     focusText();
+    if(event.detail>0)inline.placeCaret(event.clientX,event.clientY);
   }
-  const put=(box: TextBox,key: string,onSelect: () => void,supported=true,reason?: string|null) => { const button=document.createElement('button'); button.type='button'; button.className='text-region'+(selection?.box.id===key? ' selected':''); button.style.cssText=`left:${box.x/page.width*100}%;top:${box.y/page.height*100}%;width:${box.width/page.width*100}%;height:${box.height/page.height*100}%`; button.ariaLabel=box.text; button.title=reason??box.text; button.disabled=!supported; let dragged=false; button.onclick=e => { e.stopPropagation(); if(dragged) { dragged=false; return; } onSelect(); }; button.onpointerdown=e => { if(selection?.box.id!==key||e.button!==0) return; const rect=button.getBoundingClientRect(); const resizing=e.clientX>rect.right-12&&e.clientY>rect.bottom-12; dragged=false; const start=pagePoint({ x: e.clientX,y: e.clientY },surface.getBoundingClientRect(),page); const initial=read()!; button.setPointerCapture(e.pointerId); button.onpointermove=ev => { const now=pagePoint({ x: ev.clientX,y: ev.clientY },surface.getBoundingClientRect(),page); dragged=true; if(resizing) { const width=Math.max(10,Math.min(page.width-initial.x,initial.width+now.x-start.x)); const height=Math.max(10,Math.min(page.height-initial.y,initial.height+now.y-start.y)); $<HTMLInputElement>('#text-width').value=width.toFixed(1); $<HTMLInputElement>('#text-height').value=height.toFixed(1); button.style.width=width/page.width*100+'%'; button.style.height=height/page.height*100+'%'; return; } const x=Math.max(0,Math.min(page.width-initial.width,initial.x+now.x-start.x)); const y=Math.max(0,Math.min(page.height-initial.height,initial.y+now.y-start.y)); $<HTMLInputElement>('#text-x').value=x.toFixed(1); $<HTMLInputElement>('#text-y').value=y.toFixed(1); button.style.left=x/page.width*100+'%'; button.style.top=y/page.height*100+'%'; }; button.onpointerup=() => { button.onpointermove=null; button.onpointerup=null; selection!.box=read()!; }; }; overlays.append(button); };
+  function put(box:TextBox,key:string,onSelect:(event:MouseEvent)=>void,supported=true,reason?:string|null){
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='text-region'+(selection?.box.id===key?' selected':'');
+    Object.assign(button.style,{left:box.x/page.width*100+'%',top:box.y/page.height*100+'%',
+      width:box.width/page.width*100+'%',height:box.height/page.height*100+'%'});
+    button.ariaLabel=box.text;
+    button.title=reason??box.text;
+    button.disabled=!supported;
+    button.onclick=e=>{e.stopPropagation();onSelect(e);};
+    overlays.append(button);
+  }
   function draw() {
     overlays.replaceChildren();
     for(const region of data.regions){
@@ -62,30 +102,40 @@ export async function openTextEditor(c: Context) {
       // should intercept clicks until a replacement exists.
       const hitBox=existing ? box
         : {...box,width:Math.max(1,region.width),height:Math.max(1,region.height)};
-      put(hitBox,box.id,()=>select({kind:'native',box:structuredClone(box),locator:region.locator}),region.supported,region.reason);
+      put(hitBox,box.id,e=>select({kind:'native',box:structuredClone(box),locator:region.locator},e),region.supported,region.reason);
     }
     for(const box of data.edits.boxes){
-      put(box,box.id,()=>select({kind:'pending',box:structuredClone(box)}));
+      put(box,box.id,e=>select({kind:'pending',box:structuredClone(box)},e));
     }
-    if(selection?.kind==='new')put(selection.box,selection.box.id,focusText);
+
   }
   async function reload() {
     const next=await c.call<typeof data>({op:'inspect_text',pageId:page.id});
     let png:string;
+    sourceOnly=false;
     try {png=await c.call<string>({op:'thumbnail',id:page.id,width:1400});}
-    catch(error){c.notice(String(error),true);png=await c.call<string>({op:'thumbnail',id:page.id,width:1400,originalText:true});}
+    catch(error){sourceOnly=true;c.notice(String(error),true);png=await c.call<string>({op:'thumbnail',id:page.id,width:1400,originalText:true});}
     if(!live)return;
-    data=next;image.src=png;draw();
+    data=next;fullImage=png;image.src=png;draw();
     const repair=$('#text-font-repair');repair.hidden=!data.unresolvedFonts.length;
     if(data.unresolvedFonts.length){
       repair.innerHTML=`<p>${f('fontUnavailable')} ${data.unresolvedFonts.map(escape).join(', ')}</p><label>${f('font')} <select id="text-replacement-font">${[...new Map(fonts.filter(font=>!font.bold&&!font.italic).map(font=>[font.id,font])).values()].map(font=>`<option value="${escape(font.id)}">${escape(font.family)}</option>`).join('')}</select></label><button id="text-repair-fonts">${f('replaceFonts')}</button>`;
-      $('#text-repair-fonts').onclick=async()=>{if(applying)return;applying=true;try{if(await c.change({op:'replace_unavailable_fonts',family:$<HTMLSelectElement>('#text-replacement-font').value})){selection=null;$<HTMLFieldSetElement>('#text-controls').disabled=true;await reload();}}finally{applying=false;}};
+      $('#text-repair-fonts').onclick=async()=>{if(applying)return;applying=true;try{if(await c.change({op:'replace_unavailable_fonts',family:$<HTMLSelectElement>('#text-replacement-font').value})){clearSelection();await reload();}}finally{applying=false;}};
     }
     const hasText=data.regions.some(region=>region.supported && region.text) || data.edits.boxes.length>0;
     $('#text-tool-help').textContent=f(hasText?'selectText':'unsupported');
   }
+  frame.addEventListener('pointerdown',event=>{
+    if(event.target!==input || event.button!==0 || applying || composing || inline.coversText(event.clientX,event.clientY))return;
+    const other=document.elementsFromPoint(event.clientX,event.clientY).find(el=>
+      el instanceof HTMLButtonElement && overlays.contains(el) && el.matches('.text-region:not(.selected):enabled'));
+    if(!other)return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    other.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,clientX:event.clientX,clientY:event.clientY}));
+  },true);
   surface.onclick=async event=>{
-    if(!data || applying || (event.target as Element).closest('.text-region'))return;
+    if(!data || applying || composing || (event.target as Element).closest('.text-region,.inline-frame'))return;
     const point=pagePoint({x:event.clientX,y:event.clientY},surface.getBoundingClientRect(),page);
     if(!await commitDraft() || !live)return;
     const x=Math.max(0,Math.min(point.x,page.width-30));
@@ -100,8 +150,13 @@ export async function openTextEditor(c: Context) {
     focusText();
   };
   $<HTMLSelectElement>('#text-font').onchange=styles; for(const k of ['bold','italic']) $<HTMLInputElement>('#text-'+k).onchange=styles;
+  $('#text-editor-form').addEventListener('input',inline.update);
+  $('#text-editor-form').addEventListener('change',inline.update);
   function clearSelection(){
     selection=null;
+    backgroundGeneration++;
+    inline.update();
+    if(fullImage)image.src=fullImage;
     $<HTMLFieldSetElement>('#text-controls').disabled=true;
   }
   const apply=async(remove=false,onlyChanged=false)=>{
@@ -120,12 +175,19 @@ export async function openTextEditor(c: Context) {
     else if(remove)request={op:'delete_text_box',pageId:page.id,boxId:box.id};
     else request={op:'upsert_text_box',pageId:page.id,box};
     applying=true;
+    input.readOnly=true;
+    const controls=$<HTMLFieldSetElement>('#text-controls');
+    controls.disabled=true;
     try {
       if(!await c.change(request))return false;
       clearSelection();
       await reload();
       return true;
-    }finally{applying=false;}
+    }finally{
+      input.readOnly=false;
+      controls.disabled=!selection;
+      applying=false;
+    }
   };
   const commitDraft=()=>apply(false,true);
   const applyAndClose=async(mode?:'view'|'edit')=>{
@@ -160,6 +222,7 @@ export async function openTextEditor(c: Context) {
   d.addEventListener('keydown',keyboard);
   d.addEventListener('close',()=>{
     live=false;
+    inline.dispose();
     d.removeEventListener('keydown',keyboard);
     d.removeEventListener('click',closeClick,true);
     d.removeEventListener('cancel',cancel);

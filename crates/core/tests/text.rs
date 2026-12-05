@@ -371,3 +371,31 @@ fn pdf_alone_restores_boxes_and_replacement_does_not_duplicate() {
         1
     );
 }
+
+#[test]
+fn draft_lines_share_pdf_widths_alignment_and_baselines() {
+    let mut b = box_at("iiWW\nA");
+    b.width = 27.;
+    b.style.font_family = "Helvetica".into();
+    b.style.font_size = 12.;
+    b.style.alignment = "right".into();
+    let lines = layout_text_draft(&b).unwrap();
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["iiW", "W", "A"]
+    );
+    assert_eq!(lines.iter().map(|l| l.start).collect::<Vec<_>>(), [0, 3, 5]);
+    for (i, line) in lines.iter().enumerate() {
+        assert!((line.x + line.advances.last().unwrap() - b.width).abs() < 0.01);
+        assert!((line.baseline - (12. + i as f32 * 16.2)).abs() < 0.01);
+    }
+    b.text = "日本A\n次".into();
+    b.style.font_family = "noto-sans-jp".into();
+    b.style.alignment = "center".into();
+    let lines = layout_text_draft(&b).unwrap();
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["日本", "A", "次"]
+    );
+    assert!((2. * lines[0].x + lines[0].advances.last().unwrap() - b.width).abs() < 0.01);
+}

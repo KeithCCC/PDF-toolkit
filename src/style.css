@@ -806,8 +806,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 #text-regions {position:absolute;inset:0}
 .text-page {cursor:text}
 .text-region {position:absolute;padding:0;min-width:0;border-radius:0;background:#2684ff08;border:1px dashed #2684ff80;cursor:text}
-.text-region:hover,.text-region.selected {border:2px solid #2684ff;background:#2684ff18}
-.text-region.selected {cursor:move}
+.text-region:hover {border:2px solid #2684ff;background:#2684ff18}
+.text-region.selected {visibility:hidden}
 .text-region:disabled {border-color:#999;background:#8881}
 #text-editor-form {overflow:auto;padding:2px 6px 12px}
 #text-editor-form fieldset {border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:10px;min-width:0}
@@ -820,9 +820,24 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .text-geometry {display:grid;grid-template-columns:1fr 1fr;gap:8px}
 @media (max-width:1000px) {.text-editor-layout {grid-template-columns:minmax(260px,1fr) 240px}.reader-controls {gap:4px}}
 
-.text-region:hover:not(:disabled),.text-region.selected:hover:not(:disabled) {background:#2684ff18}
+.text-region:hover:not(:disabled) {background:#2684ff18}
 
-.text-region.selected::after {content:"";position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;background:#2684ff;cursor:nwse-resize}
+@font-face {font-family:"Koharu Noto";src:url("../assets/fonts/NotoSansJP.ttf") format("truetype");font-display:swap}
+.inline-frame {position:absolute;z-index:1;outline:1px solid #2684ff;cursor:move;color-scheme:light}
+.inline-frame::before {content:"";position:absolute;inset:-4px;border:4px solid transparent}
+.inline-frame[hidden],#text-layout-note:empty {display:none}
+.inline-frame svg {position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;white-space:pre;font-kerning:none;font-variant-ligatures:none}
+.inline-frame #text-content {position:absolute;left:0;width:100%;height:100%;min-width:0;min-height:0;max-height:none;padding:0;margin:0;outline:none;border:0;border-radius:0;box-shadow:none;background:transparent;resize:none;line-height:1.35;white-space:pre-wrap;word-break:break-all;overflow:auto;scrollbar-width:none;font-kerning:none;font-variant-ligatures:none}
+.inline-frame.projected #text-content {color:transparent!important;caret-color:transparent!important}
+.inline-frame.projected #text-content::selection {background:transparent;color:transparent}
+.inline-frame.background-pending svg,.inline-frame.background-pending #text-content {opacity:0}
+.inline-frame.background-failed {outline-style:dashed}
+.inline-resize {position:absolute;right:-4px;bottom:-4px;width:9px;height:9px;background:#2684ff;cursor:nwse-resize}
+.inline-caret {animation:inline-blink 1s steps(1,end) infinite}
+@keyframes inline-blink {50%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.inline-caret {animation:none}}
+#text-layout-note {color:var(--text);font-size:13px}
+
 .reader-thumbnails button[aria-current="page"] {outline:2px solid var(--focus-ring);outline-offset:-2px}
 
 /* Compact document reader: one persistent command row; contextual tools in Edit. */
