@@ -91,3 +91,60 @@ fn direct_save_keeps_form_values_bookmarks_and_links() {
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     std::fs::write(out, bytes).unwrap();
 }
+
+#[test]
+fn reading_interactions_use_real_text_and_pdf_destinations() {
+    let e = engine();
+    let raw = include_bytes!("fixtures/reader-interactions.pdf");
+    let (_, pages) = e.import(raw, None, "synthetic").unwrap();
+    let links = e
+        .reader_links(raw, None, &pages[0], |index| {
+            pages.get(index as usize).map(|page| page.rotation)
+        })
+        .unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].page_index, 1);
+    assert!((0.1..0.9).contains(&links[0].x));
+    assert!((0.1..0.9).contains(&links[0].y));
+    let glyphs = serde_json::to_value(e.reader_glyphs(raw, None, &pages[1]).unwrap()).unwrap();
+    let glyphs = glyphs.as_array().unwrap();
+    let text: String = glyphs
+        .iter()
+        .map(|glyph| glyph["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(text.trim(), "日本語の文書");
+    for glyph in glyphs.iter().filter(|glyph| glyph["rect"].is_array()) {
+        assert_eq!(glyph["angle"], 90.0);
+        assert!(glyph["rect"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| { (0.0..=1.0).contains(&v.as_f64().unwrap()) }));
+    }
+    assert!(e.reader_glyphs(raw, None, &pages[2]).unwrap().is_empty());
+}
+
+#[test]
+fn editing_does_not_lift_the_source_copy_restriction() {
+    let e = engine();
+    let source = include_bytes!("fixtures/text-only-permissions.pdf");
+    let password = Some("view-test");
+    assert!(
+        !e.inspect_document(source, password)
+            .unwrap()
+            .capabilities
+            .copy_text
+    );
+    let (working, pages) = e.prepare_editable(source, password, "restricted").unwrap();
+    assert!(pages[0].copy_restricted);
+    assert!(e
+        .reader_glyphs(source, password, &pages[0])
+        .unwrap()
+        .is_empty());
+    let persisted = serde_json::to_vec(&pages[0]).unwrap();
+    let restored = serde_json::from_slice(&persisted).unwrap();
+    assert!(e
+        .reader_glyphs(&working, None, &restored)
+        .unwrap()
+        .is_empty());
+}

@@ -35,8 +35,10 @@ try {
  // Invalid input must keep the editor open instead of losing the draft.
  await evaluate("document.querySelector('#text-content').value='Invalid width';document.querySelector('#text-width').value='0';document.querySelector('#dialog [data-action=close-dialog]').click()");
  await new Promise(r=>setTimeout(r,500));assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
- await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await wait("!document.querySelector('#dialog').open");await evaluate("new Promise(requestAnimationFrame)");
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await new Promise(r=>setTimeout(r,200));assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
+ await evaluate("document.querySelector('#text-discard-input').click()");
+ await wait("!document.querySelector('#dialog').open");await evaluate("new Promise(requestAnimationFrame)");
  await evaluate("document.querySelector('[data-action=save-pdf]').click()");await wait("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>!s.dirty).catch(()=>false)");
- const report={passed:true,checks:['close commits valid draft','selection commits prior draft','invalid draft blocks close','Escape cancels editor draft']};
+ const report={passed:true,checks:['close commits valid draft','selection commits prior draft','invalid draft blocks close','Escape preserves invalid draft until explicit discard']};
  writeFileSync(path.join(output,'draft-report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{ws.close();}

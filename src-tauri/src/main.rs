@@ -193,6 +193,7 @@ mod output_tests {
             width: 100.,
             height: 100.,
             rotation: 0,
+            copy_restricted: false,
             comments: vec![],
             text_edits: Default::default(),
         });
@@ -553,6 +554,10 @@ fn execute_active(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Val
     }
     if op == "recovery_exists" {
         return Ok(json!(!tabs::recovery_paths(&state.recovery)?.is_empty()));
+    }
+    if op == "discard_office" {
+        s.pending_import = None;
+        return Ok(Value::Null);
     }
     if op == "discard_export" {
         clear_output(&mut s);

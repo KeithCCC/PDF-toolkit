@@ -1,3 +1,4 @@
+import {mountPageContent,type ReaderPageContent} from './viewer-content';
 import {f} from './feature-text';
 import {r,searchLabel} from './reader-labels';
 import {fitScale,pageDimensions,currentPageIndex,wheelZoom,zoomScrollOffset,resolveAnchorIndex,type ViewerPosition} from './document';
@@ -5,8 +6,12 @@ import {fitScale,pageDimensions,currentPageIndex,wheelZoom,zoomScrollOffset,reso
 type Page={id:string;width:number;height:number;rotation:number};
 type Anchor={index:number;fx:number;fy:number;vx:number;vy:number};
 type TextMatch = {pageId: string; rectangles: [number, number, number, number][]};
+export type ReaderSearchState = {
+  query: string; open: boolean; revision?: string;
+  result?: {query: string; matches: TextMatch[]; active: number; truncated: boolean};
+};
 type SearchBatch = {matches: TextMatch[]; nextPage: number | null};
-type Context={pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;searchPages:(query:string,start:number)=>Promise<SearchBatch>;onError:(error:unknown)=>void};
+type Context={pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;search:ReaderSearchState;revision:string;pageContent:(index:number)=>Promise<ReaderPageContent>;searchPages:(query:string,start:number,end:number)=>Promise<SearchBatch>;onError:(error:unknown)=>void};
 
 export function mountViewer(host:HTMLElement,c:Context) {
   let live=true,running=false,generation=0,refreshTimer=0,scrollFrame=0;
@@ -24,6 +29,8 @@ export function mountViewer(host:HTMLElement,c:Context) {
   const fit=controls.querySelector<HTMLSelectElement>('#reader-fit')!;
   scroll.innerHTML=c.pages.map((_,i)=>`<figure class="reader-paper" data-reader-page="${i}"><figcaption>${r('page')} ${i+1}</figcaption></figure>`).join('');
   const figures=[...scroll.querySelectorAll<HTMLElement>('.reader-paper')];
+  const navButtons=[...navigation.querySelectorAll<HTMLButtonElement>('[data-reader-go]')];
+  let navPage=-1;
   const pageIndices = new Map(c.pages.map((page, index) => [page.id, index]));
   const searchButton = document.createElement('button');
   searchButton.type = 'button';
@@ -39,7 +46,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
   searchBar.id = 'reader-search';
   searchBar.setAttribute('role', 'search');
   searchBar.ariaLabel = searchLabel('find');
-  searchBar.hidden = true;
+  searchBar.hidden = !c.search.open;
   searchBar.innerHTML = `
     <input id="reader-search-query" type="text" maxlength="256" autocomplete="off" aria-label="${searchLabel('query')}" placeholder="${searchLabel('query')}">
     <button type="button" class="search-submit">${searchLabel('submit')}</button>
@@ -52,6 +59,8 @@ export function mountViewer(host:HTMLElement,c:Context) {
   const searchStatus = searchBar.querySelector<HTMLOutputElement>('output')!;
   const previousMatch = searchBar.querySelector<HTMLButtonElement>('.search-prev')!;
   const nextMatch = searchBar.querySelector<HTMLButtonElement>('.search-next')!;
+  searchInput.value = c.search.query;
+  searchButton.setAttribute('aria-expanded', String(c.search.open));
   let searchGeneration = 0;
   let runningQuery = '';
   let completedQuery = '';
@@ -80,7 +89,17 @@ export function mountViewer(host:HTMLElement,c:Context) {
     const viewport=scroll.getBoundingClientRect();
     position.page=currentPageIndex(figures.map(p=>p.getBoundingClientRect()),viewport);
     pageInput.value=String(position.page+1);
-    navigation.querySelectorAll<HTMLElement>('[data-reader-go]').forEach(b=>b.setAttribute('aria-current',Number(b.dataset.readerGo)===position.page?'page':'false'));
+    if(navPage !== position.page) {
+      navButtons[navPage]?.removeAttribute('aria-current');
+      navPage=position.page;
+      navButtons[navPage].setAttribute('aria-current','page');
+    }
+    if(!navigation.hidden){
+      const navRect=navigation.getBoundingClientRect();
+      const buttonRect=navButtons[navPage].getBoundingClientRect();
+      if(buttonRect.top<navRect.top) navigation.scrollTop+=buttonRect.top-navRect.top;
+      if(buttonRect.bottom>navRect.bottom) navigation.scrollTop+=buttonRect.bottom-navRect.bottom;
+    }
     if(position.fit!=='custom') {
       const page=c.pages[position.page],d=pageDimensions(page.width,page.height,page.rotation);
       position.zoom=figures[position.page].clientWidth/d.width;
@@ -93,6 +112,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
   function enqueueVisible() {
     if(!live)return;
     const viewport=scroll.getBoundingClientRect();
+    pending.clear();
     figures.forEach((figure,index)=>{const rect=figure.getBoundingClientRect();if(rect.bottom>=viewport.top-600&&rect.top<=viewport.bottom+600&&(!figure.querySelector('img')||Number(figure.dataset.renderWidth)!==widthFor(figure)))pending.set(index,figure);});
     void pump();
   }
@@ -108,12 +128,32 @@ export function mountViewer(host:HTMLElement,c:Context) {
           const data=await c.renderPage(index,width);
           if(!live)return;
           if(ticket!==generation)continue;
+          const bounds=figure.getBoundingClientRect(),viewport=scroll.getBoundingClientRect();
+          if(bounds.bottom<viewport.top-600 || bounds.top>viewport.bottom+600)continue;
           const image=new Image();image.alt=`${r('page')} ${index+1}`;image.src=data;image.draggable=false;
           figure.querySelector('img')?.remove();figure.append(image);figure.dataset.renderWidth=String(width);figure.classList.remove('render-error');
-          let images=[...scroll.querySelectorAll<HTMLImageElement>('.reader-paper img')];
-          if(images.length>16) {
-            images=images.sort((a,b)=>Math.abs(Number(b.parentElement!.dataset.readerPage)-position.page)-Math.abs(Number(a.parentElement!.dataset.readerPage)-position.page));
-            for(const old of images){if(images.length<=12)break;const parent=old.parentElement!;if(Math.abs(Number(parent.dataset.readerPage)-position.page)>5){old.remove();images=images.filter(img=>img!==old);}}
+          if(!figure.querySelector('.reader-page-content')){
+            try {
+              const content=await c.pageContent(index);
+              if(!live)return;
+              mountPageContent(figure,content,(target,x,y)=>{
+                const index=pageIndices.get(target);
+                if(index===undefined)return;
+                restore({index,fx:x,fy:y,vx:0,vy:0});
+                scroll.focus({preventScroll:true});
+                updatePosition();
+                enqueueVisible();
+              });
+            } catch(error) {if(live)c.onError(error);}
+          }
+          const rendered=[...scroll.querySelectorAll<HTMLElement>('.reader-paper:has(img)')];
+          if(rendered.length>16) {
+            rendered.sort((a,b)=>Math.abs(Number(b.dataset.readerPage)-position.page)-Math.abs(Number(a.dataset.readerPage)-position.page));
+            for(const old of rendered.slice(0,rendered.length-12)){
+              if(Math.abs(Number(old.dataset.readerPage)-position.page)<=5 || selectionIntersects(old))continue;
+              old.querySelector('img')?.remove();
+              old.querySelector('.reader-page-content')?.remove();
+            }
           }
         } catch(error) {if(live&&ticket===generation){figure.classList.add('render-error');figure.title=String(error);c.onError(error);}}
       }
@@ -126,7 +166,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
     for(const [index,figure] of figures.entries()) {
       const page=c.pages[index],dimensions=pageDimensions(page.width,page.height,page.rotation);
       const scale=position.fit==='custom'?position.zoom:fitScale(dimensions,available,position.fit);
-      figure.style.width=`${Math.round(dimensions.width*scale)}px`;figure.style.aspectRatio=`${dimensions.width}/${dimensions.height}`;
+      figure.style.width=`${Math.round(dimensions.width*scale)}px`;figure.style.height=`${Math.round(dimensions.height*scale)}px`;
     }
     if(anchor)restore(anchor);
     fit.value=position.fit;zoomInput.value=String(Math.round(position.zoom*100));
@@ -142,8 +182,10 @@ export function mountViewer(host:HTMLElement,c:Context) {
     position.page=index;scroll.scrollTop=figures[index].offsetTop;updatePosition();enqueueVisible();
   }
   function showSearch() {
+    c.search.open = true;
     searchBar.hidden = false;
     searchButton.setAttribute('aria-expanded', 'true');
+    if(activeMatch>=0)displayMatch(false);
     searchInput.focus();
     searchInput.select();
   }
@@ -162,20 +204,29 @@ export function mountViewer(host:HTMLElement,c:Context) {
   }
   function closeSearch() {
     if (searchBar.hidden) return false;
-    clearSearch();
+    c.search.open = false;
     searchBar.hidden = true;
     searchButton.setAttribute('aria-expanded', 'false');
-    if (searchButton.getClientRects().length) searchButton.focus();
-    else scroll.focus();
+    clearHighlights();
+    scroll.focus({preventScroll:true});
     return true;
   }
   function moveMatch(direction: number) {
     if (!matches.length) return;
     activeMatch = (activeMatch + direction + matches.length) % matches.length;
-    const match = matches[activeMatch];
-    const index = pageIndices.get(match.pageId)!;
+    displayMatch(true);
+  }
+  function displayMatch(reveal: boolean) {
+    c.search.result={query:completedQuery,matches,active:activeMatch,truncated};
+    c.search.revision=c.revision;
     clearHighlights();
-    highlights = match.rectangles.map(([left, top, width, height]) => {
+    const match = matches[activeMatch];
+    if(!match){
+      searchStatus.value=searchLabel('empty');
+      return;
+    }
+    const index = pageIndices.get(match.pageId)!;
+    highlights = (searchBar.hidden?[]:match.rectangles).map(([left, top, width, height]) => {
       const marker = document.createElement('span');
       marker.className = 'reader-search-highlight';
       marker.ariaHidden = 'true';
@@ -187,12 +238,14 @@ export function mountViewer(host:HTMLElement,c:Context) {
     });
     figures[index].append(...highlights);
     const [left, top, width, height] = match.rectangles[0];
-    restore({index, fx: left + width / 2, fy: top + height / 2, vx: .5, vy: .4});
-    updatePosition();
-    enqueueVisible();
+    if(reveal){
+      restore({index, fx: left + width / 2, fy: top + height / 2, vx: .5, vy: .4});
+      updatePosition();
+      enqueueVisible();
+    }
     searchStatus.value = `${activeMatch + 1} / ${matches.length}${truncated ? '+' : ''}`;
   }
-  async function findMatch(direction = 1) {
+  async function findMatch(direction = 1, refreshing = false) {
     const query = searchInput.value.trim();
     if (!query || query === runningQuery) return;
     if (query === completedQuery) {
@@ -206,23 +259,36 @@ export function mountViewer(host:HTMLElement,c:Context) {
     const found: TextMatch[] = [];
     const maxMatches = 2000;
     try {
-      for (let start: number | null = 0; start !== null;) {
-        const batch = await c.searchPages(query, start);
-        if (!live || ticket !== searchGeneration) return;
-        found.push(...batch.matches);
-        if (found.length > maxMatches) break;
-        start = batch.nextPage;
+      const viewport = scroll.getBoundingClientRect();
+      const readingPage = position.page;
+      const readingTop = (viewport.top-figures[readingPage].getBoundingClientRect().top)/figures[readingPage].clientHeight;
+      const previous = refreshing ? c.search.result?.matches[c.search.result.active] : undefined;
+      const ranges = [[readingPage,c.pages.length],[0,readingPage]];
+      for(const [first,end] of ranges){
+        for(let start:number|null=first;start!==null && start<end;){
+          const batch=await c.searchPages(query,start,end);
+          if(!live||ticket!==searchGeneration)return;
+          found.push(...batch.matches);
+          if(found.length>maxMatches)break;
+          start=batch.nextPage;
+        }
+        if(found.length>maxMatches)break;
       }
-      completedQuery = query;
-      matches = found.slice(0, maxMatches);
-      truncated = found.length > maxMatches;
-      previousMatch.disabled = nextMatch.disabled = matches.length === 0;
-      if (matches.length) {
-        activeMatch = direction < 0 ? 0 : -1;
-        moveMatch(direction);
-      } else {
-        searchStatus.value = searchLabel('empty');
-      }
+      completedQuery=query;
+      truncated=found.length>maxMatches;
+      matches=found.slice(0,maxMatches).sort((a,b)=>pageIndices.get(a.pageId)!-pageIndices.get(b.pageId)!);
+      previousMatch.disabled=nextMatch.disabled=!matches.length;
+      const prior=previous ? matches.findIndex(match=>match.pageId===previous.pageId &&
+        JSON.stringify(match.rectangles)===JSON.stringify(previous.rectangles)) : -1;
+      const after=matches.findIndex(match=>{
+        const index=pageIndices.get(match.pageId)!;
+        return index>readingPage || (index===readingPage &&
+          match.rectangles[0][1]+match.rectangles[0][3]>=readingTop);
+      });
+      activeMatch=prior>=0?prior:direction<0
+        ? (after<=0?matches.length-1:after-1)
+        : Math.max(0,after);
+      displayMatch(!refreshing);
     } catch (error) {
       if (live && ticket === searchGeneration) {
         searchStatus.value = searchLabel('failed');
@@ -233,7 +299,11 @@ export function mountViewer(host:HTMLElement,c:Context) {
     }
   }
   searchButton.onclick = showSearch;
-  searchInput.oninput = clearSearch;
+  searchInput.oninput = () => {
+    c.search.query=searchInput.value;
+    c.search.result=undefined;
+    clearSearch();
+  };
   searchInput.onkeydown = event => {
     if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
@@ -253,14 +323,44 @@ export function mountViewer(host:HTMLElement,c:Context) {
   fit.onchange=()=>{const anchor=capture();position.fit=fit.value as ViewerPosition['fit'];layout(anchor);};
   const wheel=(event:WheelEvent)=>{if(!event.ctrlKey)return;event.preventDefault();const anchor=capture(event.clientX,event.clientY),page=c.pages[anchor.index],dimensions=pageDimensions(page.width,page.height,page.rotation);const actualScale=figures[anchor.index].clientWidth/dimensions.width;changeZoom(wheelZoom(actualScale,event.deltaY,event.deltaMode),event.clientX,event.clientY);};
   scroll.addEventListener('wheel',wheel,{passive:false});
+  scroll.addEventListener('copy', event=>{
+    const selection=window.getSelection();
+    if(!selection || selection.isCollapsed || !event.clipboardData)return;
+    const range=selection.getRangeAt(0);
+    const fragment=range.cloneContents();
+    fragment.querySelectorAll('figcaption,button').forEach(node=>node.remove());
+    const text=fragment.textContent;
+    if(!text)return;
+    event.clipboardData.setData('text/plain',text);
+    event.preventDefault();
+  });
   scroll.onscroll=()=>{if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;if(live){updatePosition();if(!refreshTimer)enqueueVisible();}});};
-  scroll.onkeydown=event=>{if(event.key==='PageDown'||event.key==='PageUp'){event.preventDefault();go(position.page+(event.key==='PageDown'?1:-1));}};
+  scroll.onkeydown=event=>{
+    if(event.key==='PageDown'||event.key==='PageUp'){
+      event.preventDefault();
+      scroll.scrollBy(0,Math.max(1,scroll.clientHeight-48)*(event.key==='PageDown'?1:-1));
+    }
+  };
   const resize=new ResizeObserver(()=>{if(live&&(scroll.clientWidth!==lastViewport.width||scroll.clientHeight!==lastViewport.height))layout(remembered);});
   const initialPage=position.page,initialAnchor=position.anchor;
   layout(initialAnchor?{...initialAnchor,index:resolveAnchorIndex(initialAnchor,c.pages),vx:.5,vy:.4}:undefined);
   if(!initialAnchor)go(initialPage);
   resize.observe(scroll);enqueueVisible();
+  const saved=c.search.result;
+  if(saved && saved.query===searchInput.value.trim()){
+    if(c.search.revision===c.revision){
+      ({query:completedQuery,matches,active:activeMatch,truncated}=saved);
+      previousMatch.disabled=nextMatch.disabled=!matches.length;
+      displayMatch(false);
+    }else void findMatch(1,true);
+  }
+  function selectionIntersects(element: HTMLElement) {
+    const selection=window.getSelection();
+    return selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(element);
+  }
   return {
+    focus:()=>scroll.focus({preventScroll:true}),
+    rememberPosition:updatePosition,
     showSearch,
     closeSearch,
     findMatch(direction: number) {

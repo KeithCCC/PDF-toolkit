@@ -12,10 +12,10 @@ const escape=(s: unknown) => String(s??'').replace(/[&<>"']/g,c => ({ '&': '&amp
 export async function openTextEditor(c: Context) {
   const [fonts]=await Promise.all([c.call<Font[]>({ op: 'available_fonts' })]);
   const page=c.page; let tool=c.tool; let selection: { kind: 'new'|'native'|'pending'; box: TextBox; locator?: Locator ;}|null=null;
-  const d=c.dialog(f('editText'),`<p>${f('selectText')}</p><p class="hint">${f('originalOrientation')}</p><div id="text-font-repair" hidden></div><div class="text-tools"><button id="text-edit-tool">${f('editText')}</button><button id="text-add-tool">${f('addText')}</button></div><div class="text-editor-layout"><div class="text-page-scroll"><div class="text-page" style="aspect-ratio:${page.width}/${page.height}"><img id="text-page-image" alt="PDF"><div id="text-regions"></div></div></div><form id="text-editor-form"><fieldset id="text-controls" disabled><label>${f('text')}<textarea id="text-content" rows="5"></textarea></label><label>${f('font')}<select id="text-font">${[...new Map(fonts.map(font => [font.id,font])).values()].map(font => `<option value="${escape(font.id)}">${escape(font.family)}</option>`).join('')}</select></label><label>${f('size')}<input id="text-size" type="number" min="6" max="144" step="0.5"></label><div class="text-style-checks">${(['bold','italic','underline'] as const).map(k => `<label><input type="checkbox" id="text-${k}">${f(k)}</label>`).join('')}</div><p id="text-font-note" class="hint"></p><div class="text-geometry">${(['x','y','width','height'] as const).map(k => `<label>${f(k)} (pt)<input id="text-${k}" type="number" step="0.1" min="${k==='width'||k==='height'? 10:0}" max="3000"></label>`).join('')}</div><label>${f('color')}<input id="text-color" type="color"></label><label>${f('align')}<select id="text-align">${(['left','center','right'] as const).map(k => `<option value="${k}">${f(k)}</option>`).join('')}</select></label><div class="dialog-actions"><button type="button" id="text-delete">${f('remove')}</button><button type="submit" class="primary">${f('apply')}</button></div></fieldset></form></div>`,true);
+  const d=c.dialog(f(tool==='add'?'addText':'editText'),`<p>${f('selectText')}</p><p class="hint">${f('originalOrientation')}</p><div id="text-font-repair" hidden></div><div class="text-tools"><button id="text-edit-tool">${f('editText')}</button><button id="text-add-tool">${f('addText')}</button></div><div class="text-editor-layout"><div class="text-page-scroll"><div class="text-page" style="aspect-ratio:${page.width}/${page.height}"><img id="text-page-image" alt="PDF"><div id="text-regions"></div></div></div><form id="text-editor-form"><fieldset id="text-controls" disabled><label>${f('text')}<textarea id="text-content" rows="5"></textarea></label><label>${f('font')}<select id="text-font">${[...new Map(fonts.map(font => [font.id,font])).values()].map(font => `<option value="${escape(font.id)}">${escape(font.family)}</option>`).join('')}</select></label><label>${f('size')}<input id="text-size" type="number" min="6" max="144" step="0.5"></label><div class="text-style-checks">${(['bold','italic','underline'] as const).map(k => `<label><input type="checkbox" id="text-${k}">${f(k)}</label>`).join('')}</div><p id="text-font-note" class="hint"></p><div class="text-geometry">${(['x','y','width','height'] as const).map(k => `<label>${f(k)} (pt)<input id="text-${k}" type="number" step="0.1" min="${k==='width'||k==='height'? 10:0}" max="3000"></label>`).join('')}</div><label>${f('color')}<input id="text-color" type="color"></label><label>${f('align')}<select id="text-align">${(['left','center','right'] as const).map(k => `<option value="${k}">${f(k)}</option>`).join('')}</select></label><div class="dialog-actions"><button type="button" id="text-delete">${f('remove')}</button><button type="submit" class="primary">${f('apply')}</button></div></fieldset></form></div><div class="dialog-actions text-draft-actions"><button type="button" id="text-discard-input">${f('discardInput')}</button><button type="button" id="text-apply-close" class="primary">${f('applyClose')}</button></div>`,true);
   const $=<T extends HTMLElement=HTMLElement>(selector: string) => d.querySelector<T>(selector)!;
   const image=$<HTMLImageElement>('#text-page-image'); const surface=$('.text-page'); const overlays=$('#text-regions');
-  let data: { regions: Region[]; edits: TextEdits; unresolvedFonts:string[] ;}; let live=true; let applying=false; let composing=false; let selectionBaseline="";const nativeIds=new Map<string,string>();const nativeId=(r:Region)=>{const key=JSON.stringify(r.locator);if(!nativeIds.has(key))nativeIds.set(key,crypto.randomUUID());return nativeIds.get(key)!;};
+  let data: { regions: Region[]; edits: TextEdits; unresolvedFonts:string[] ;}; let live=true; let applying=false; let saving=false; let composing=false; let selectionBaseline="";const nativeIds=new Map<string,string>();const nativeId=(r:Region)=>{const key=JSON.stringify(r.locator);if(!nativeIds.has(key))nativeIds.set(key,crypto.randomUUID());return nativeIds.get(key)!;};
   const read=() => { if(!selection) return null; const b=structuredClone(selection.box); b.text=$<HTMLTextAreaElement>('#text-content').value; for(const k of ['x','y','width','height'] as const) b[k]=Number($<HTMLInputElement>('#text-'+k).value); b.style={ font_family: $<HTMLSelectElement>('#text-font').value,font_size: Number($<HTMLInputElement>('#text-size').value),bold: $<HTMLInputElement>('#text-bold').checked,italic: $<HTMLInputElement>('#text-italic').checked,underline: $<HTMLInputElement>('#text-underline').checked,color: $<HTMLInputElement>('#text-color').value,alignment: $<HTMLSelectElement>('#text-align').value }; return b; };
   const styles=() => {
     const id=$<HTMLSelectElement>('#text-font').value;
@@ -49,14 +49,50 @@ export async function openTextEditor(c: Context) {
     if(!data.regions.length&&!data.edits.boxes.length)c.notice(f('unsupported'));
   }
   surface.onclick=async e => { if(tool!=='add'||applying) return; const point=pagePoint({ x: e.clientX,y: e.clientY },surface.getBoundingClientRect(),page); if(!await commitDraft())return;const b: TextBox={ id: crypto.randomUUID(),text: '',x: Math.min(point.x,page.width-30),y: Math.min(point.y,page.height-40),width: Math.max(20,Math.min(240,page.width-point.x)),height: Math.max(30,Math.min(100,page.height-point.y)),style: { font_family: getLocale()==='ja'? 'noto-sans-jp':'Helvetica',font_size: 16,bold: false,italic: false,underline: false,color: '#202020',alignment: 'left' } }; selectNow({ kind: 'new',box: b }); $<HTMLTextAreaElement>('#text-content').focus(); };
-  $('#text-edit-tool').onclick=async()=>{if(await commitDraft()){tool='edit';surface.dataset.tool=tool;}};$('#text-add-tool').onclick=async()=>{if(await commitDraft()){tool='add';surface.dataset.tool=tool;}}; surface.dataset.tool=tool;
+  function showTool(next: 'edit'|'add') {
+    tool=next;
+    surface.dataset.tool=tool;
+    $('.dialog-title h2').textContent=f(tool==='add'?'addText':'editText');
+    for(const candidate of ['edit','add']){
+      $(`#text-${candidate}-tool`).setAttribute('aria-pressed',String(candidate===tool));
+    }
+  }
+  $('#text-edit-tool').onclick=async()=>{if(await commitDraft())showTool('edit');};
+  $('#text-add-tool').onclick=async()=>{if(await commitDraft())showTool('add');};
+  showTool(tool);
   $<HTMLSelectElement>('#text-font').onchange=styles; for(const k of ['bold','italic']) $<HTMLInputElement>('#text-'+k).onchange=styles;
   const apply=async (remove=false,onlyChanged=false) => { if(applying||composing) return false; if(!selection) return true; const b=read()!;if(onlyChanged&&JSON.stringify(b)===selectionBaseline)return true; if(remove) b.text=''; let request: object; if(selection.kind==='native') request={ op: 'apply_text_edit',pageId: page.id,edit: { locator: selection.locator,replacement: b } }; else if(remove) request={ op: 'delete_text_box',pageId: page.id,boxId: b.id }; else request={ op: 'upsert_text_box',pageId: page.id,box: b }; applying=true; try { if(!await c.change(request)) return false; selection=null;await reload();$<HTMLFieldSetElement>('#text-controls').disabled=true;return true; } finally { applying=false; } };
   const commitDraft=()=>apply(false,true);
-  const closeClick=async(e:MouseEvent)=>{if(!(e.target as Element).closest('[data-action=close-dialog]'))return;e.preventDefault();e.stopImmediatePropagation();if(await commitDraft())d.close();};
+  const applyAndClose=async()=>{if(await commitDraft())d.close();};
+  const cancel=(event:Event)=>{
+    event.preventDefault();
+    if(!composing)void applyAndClose();
+  };
+  d.addEventListener('cancel',cancel);
+  $('#text-apply-close').onclick=()=>void applyAndClose();
+  $('#text-discard-input').onclick=()=>{if(!applying&&!composing)d.close();};
+  const closeClick=async(e:MouseEvent)=>{if(!(e.target as Element).closest('[data-action=close-dialog]'))return;e.preventDefault();e.stopImmediatePropagation();await applyAndClose();};
   d.addEventListener('click',closeClick,true);
   $<HTMLFormElement>('#text-editor-form').onsubmit=e => { e.preventDefault(); void apply(); }; $('#text-delete').onclick=() => void apply(true);
   $('#text-content').addEventListener('compositionstart',() => { composing=true; }); $('#text-content').addEventListener('compositionend',() => { composing=false; });
-  const keyboard=async (e: KeyboardEvent) => { if(e.ctrlKey&&e.key.toLowerCase()==='s') { e.preventDefault(); e.stopImmediatePropagation(); if(await commitDraft()) { d.close(); await c.save(); } } }; d.addEventListener('keydown',keyboard); d.addEventListener('close',() => { live=false; d.removeEventListener('keydown',keyboard);d.removeEventListener('click',closeClick,true); },{ once: true });
-  await reload(); return { commit: commitDraft };
+  const keyboard=async (e: KeyboardEvent) => {
+    if(e.isComposing || composing || e.keyCode===229){
+      if(e.key==='Escape')e.stopPropagation();
+      return;
+    }
+    if(e.ctrlKey&&e.key.toLowerCase()==='s') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if(await commitDraft()) {saving=true;d.close();await c.save();}
+    }
+  };
+  d.addEventListener('keydown',keyboard);
+  d.addEventListener('close',()=>{
+    live=false;
+    d.removeEventListener('keydown',keyboard);
+    d.removeEventListener('click',closeClick,true);
+    d.removeEventListener('cancel',cancel);
+  },{once:true});
+  await reload();
+  return {commit:commitDraft,saving:()=>saving};
 }

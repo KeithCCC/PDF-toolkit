@@ -2,7 +2,7 @@ import {f} from './feature-text';
 import {r} from './reader-labels';
 import {retryBusy} from './ipc';
 import {resolveFileChanges,resolveAllFileChanges,type FileResolution} from './file-workflow';
-import {mountViewer} from './viewer';
+import {mountViewer,type ReaderSearchState} from './viewer';
 import {openTextEditor,type TextEdits} from './text-editor';
 import type {DocumentState,ViewerPosition} from './document';
 import { t } from "./i18n/index.ts";
@@ -54,7 +54,8 @@ const emptyDocument:DocumentState={mode:'view',active_group:'',capabilities:{vie
 let reader: ReturnType<typeof mountViewer> | null = null;
 let readerNavigation=localStorage.getItem('koharu-reader-navigation')!=='false';
 let focusReading=false;let noticeTimer=0;
-const readerPositions=new Map<string,ViewerPosition>();
+const readerSessions = new Map<string, {position: ViewerPosition; search: ReaderSearchState}>();
+const readerKey = (group = activeGroup) => JSON.stringify([state.activeTab, group]);
 let drainingOpens=false;
 let nativeDialogDepth=0,documentWorkflowDepth=0;
 const droppedFiles:string[]=[];
@@ -198,7 +199,7 @@ function shell() {
       e.preventDefault();
       void change({ op: e.shiftKey ? "redo" : "undo" });
     }
-    if (e.key === "Delete") void change({ op: "delete", ids: [...selected] });
+    if (!e.isComposing && e.key === "Delete" && selected.size) void change({ op: "delete", ids: [...selected] });
   });
 }
 function compactToolbar() {
@@ -209,7 +210,9 @@ function compactToolbar() {
   const theme=$<HTMLSelectElement>('#theme');
   toolbar.innerHTML=`<button id="toggle-reader-nav" data-action="reader-nav" aria-controls="reader-navigation" aria-label="${r('navigation')}" title="${r('navigation')}">☰</button><span id="reader-file-name" class="reader-file-name"></span><div id="reader-controls-host"></div><button id="focus-reading" data-action="focus-reading" title="${r('focus')}" aria-label="${r('focus')}">⛶</button><details id="app-menu"><summary aria-label="${r('more')}" title="${r('more')}">⋯</summary><div class="app-menu-body"><label id="document-switch">${r('documents')}<select id="reader-document"></select></label><div id="app-menu-commands"></div><label id="reader-theme-label">${r('theme')}</label></div></details>`;
   const title=$('#reader-file-name');toolbar.insertBefore(open,title);toolbar.insertBefore(save,title);
-  const more=$('#app-menu');toolbar.insertBefore(mode,more);toolbar.insertBefore(edit,more);toolbar.insertBefore(add,more);
+  save.insertAdjacentHTML('afterend','<output id="pdf-save-status" role="status"></output>');
+  toolbar.insertBefore(mode,title);toolbar.insertBefore($('#toggle-reader-nav'),title);
+  const more=$('#app-menu');toolbar.insertBefore(edit,more);toolbar.insertBefore(add,more);
   $('#app-menu-commands').append(...commands);
   $('#app-menu-commands').insertAdjacentHTML('beforeend',btn('default-viewer',r('defaultViewer')));
   $('#reader-theme-label').append(theme);
@@ -227,7 +230,11 @@ async function closeFileTab(id:string) {
     const previous=state.activeTab;
     let decision:FileResolution='saved';
     if(tab.dirty){if(!await selectFileTab(id))return;decision=await resolveUnsaved(id);if(decision==='cancel'){if(previous!==id)await selectFileTab(previous);return;}}
-    try {state=await work(f('loading'),()=>call<Snapshot>({op:'close_tab',tabId:id,discard:decision==='discard'}));activeGroup=state.document.active_group;selected.clear();render();}catch(error){toast(String(error),true);}
+    try {state=await work(f('loading'),()=>call<Snapshot>({op:'close_tab',tabId:id,discard:decision==='discard'}));activeGroup=state.document.active_group;selected.clear();render();
+      for(const key of readerSessions.keys()){
+        if(JSON.parse(key)[0]===id)readerSessions.delete(key);
+      }
+    }catch(error){toast(String(error),true);}
   });
 }
 async function resolveAllFileTabs() {
@@ -252,12 +259,17 @@ function setFocusReading(enabled:boolean) {
   $<HTMLElement>(enabled?'#exit-reading':'#focus-reading').focus();
 }
 function selection() {
+  $('#pdf-save-status').textContent=state.dirtyGroups.includes(activeGroup)?f('pdfUnsaved'):'';
   document.querySelectorAll<HTMLElement>(".page-card").forEach((el) => {
     el.classList.toggle("selected", selected.has(el.dataset.id!));
     el.setAttribute("aria-selected", String(selected.has(el.dataset.id!)));
   });
+  const targets=state.project.groups.flatMap(group=>{
+    const pages=group.pages.flatMap((page,index)=>selected.has(page.id)?[index+1]:[]);
+    return pages.length?[group.name+' '+pages.join(', ')]:[];
+  }).join(' / ');
   $("#edit-toolbar").innerHTML =
-    `${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<div class="separator"></div>${btn("rotate-left", t("ui011"), "left", !selected.size)}${btn("rotate-right", t("ui012"), "right", !selected.size)}${btn("transfer", t("ui013"), "copy", !selected.size)}${btn("extract", t("ui014"), "split", !selected.size)}${btn("delete", t("ui015"), "trash", !selected.size)}<div class="spacer"></div>${btn("range", t("ui016"))}`;
+    `${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<div class="separator"></div>${btn("rotate-left", t("ui011"), "left", !selected.size)}${btn("rotate-right", t("ui012"), "right", !selected.size)}${btn("transfer", t("ui013"), "copy", !selected.size)}${btn("extract", t("ui014"), "split", !selected.size)}${btn("delete", t("ui015"), "trash", !selected.size)}<output class="selection-summary" aria-live="polite" title="${esc(targets)}">${f('selectedPages')} (${selected.size})${targets ? ` · ${esc(targets)}` : ''}</output><div class="spacer"></div>${btn("range", t("ui016"))}`;
   $("#status").textContent =
     t("ui017", { p0: state.project.groups.length, p1: allPages().length, p2: selected.size, p3: state.dirty ? t("ui018") : "" });
 }
@@ -372,23 +384,30 @@ function render() {
   $('#document-switch').hidden=state.project.groups.length<2;
   $<HTMLSelectElement>('#reader-document').innerHTML=state.project.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===activeGroup?'selected':''}>${esc(g.name)}</option>`).join('');
   $('.brand span').textContent=f(state.document.mode);
-  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'toggle-mode':state.document.mode==='view'?f('edit'):f('view'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
+  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'toggle-mode':state.document.mode==='view'?f('editPdf'):f('returnToReading'),'edit-text':f('editText'),'add-text':f('addText'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
   for(const action of ['save-pdf','save-pdf-as','edit-text','add-text']){$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length || ((action==='edit-text'||action==='add-text')&&!state.document.capabilities.modify_text);}
+  $<HTMLButtonElement>('[data-action="toggle-mode"]').disabled=state.document.mode==='view' &&
+    Boolean(group?.pages.length) && !['assemble','annotate','modify_text'].some(key=>
+      state.document.capabilities[key as 'assemble'|'annotate'|'modify_text']);
   if(state.document.mode==='view') {
     $('#sidebar').innerHTML=state.project.groups.map(g=>`<button data-action="group" data-id="${esc(g.id)}" class="${g.id===activeGroup?'active':''}">${esc(g.name)} <small>${g.pages.length}</small></button>`).join('');
     const group=state.project.groups.find(g=>g.id===activeGroup);
     if(!group?.pages.length)$('#main').innerHTML=`<div class="reader-empty">${icon('file')}<h1>Koharu PDF</h1><p>${f('read')}</p>${btn('open-pdf',f('open'),'file')}</div>`;
     else {
-      let position = readerPositions.get(group.id);
-      if (!position) {
-        position = {page: 0, zoom: 1, fit: 'width'};
-        readerPositions.set(group.id, position);
+      const key = readerKey();
+      let session = readerSessions.get(key);
+      if (!session) {
+        session = {position: {page: 0, zoom: 1, fit: 'width'}, search: {query: '', open: false}};
+        readerSessions.set(key, session);
       }
       reader = mountViewer($('#main'), {
         pages: group.pages,
-        position,
+        position: session.position,
+        search: session.search,
+        revision: JSON.stringify(group.pages.map(p=>[p.id,p.rotation,p.text_edits])),
         renderPage: (index, width) => call({op: 'render_document_page', groupId: group.id, index, width}),
-        searchPages: (query, start) => call({op: 'search_document_pages', groupId: group.id, query, start}),
+        pageContent: index => call({op: 'reader_page_content', groupId: group.id, index}),
+        searchPages: (query, start, end) => call({op: 'search_document_pages', groupId: group.id, query, start, end}),
         controlsHost: $('#reader-controls-host'),
         navigationVisible: readerNavigation,
         onError: error => toast(String(error), true),
@@ -422,38 +441,43 @@ function render() {
       ),
     );
   document.querySelectorAll<HTMLElement>(".page-card").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      if (Date.now() - dragFinishedAt < 300) return;
-      activeGroup = el.dataset.group!;
-      const id = el.dataset.id!;
-      if (e.shiftKey && anchor) {
-        const ids = allPages().map((p) => p.id),
-          a = ids.indexOf(anchor),
-          b = ids.indexOf(id);
-        if (a >= 0)
-          selected = new Set(ids.slice(Math.min(a, b), Math.max(a, b) + 1));
-      } else if (e.ctrlKey) {
-        if (selected.has(id)) selected.delete(id);
+    const selectCard = (card: HTMLElement, shift: boolean, ctrl: boolean) => {
+      const id = card.dataset.id!;
+      activeGroup = card.dataset.group!;
+      if (shift) {
+        const ids = allPages().map(page => page.id);
+        if (!ids.includes(anchor)) anchor = el.dataset.id!;
+        const start = ids.indexOf(anchor), end = ids.indexOf(id);
+        const range = ids.slice(Math.min(start, end), Math.max(start, end) + 1);
+        selected = new Set(ctrl ? [...selected, ...range] : range);
+      } else {
+        anchor = id;
+        if (!ctrl) selected = new Set([id]);
+        else if (selected.has(id)) selected.delete(id);
         else selected.add(id);
-      } else selected = new Set([id]);
-      anchor = id;
+      }
       selection();
+    };
+    el.addEventListener("click", e => {
+      if (Date.now() - dragFinishedAt >= 300) selectCard(el,e.shiftKey,e.ctrlKey);
     });
     el.addEventListener("dblclick", () => void preview(el.dataset.id!));
-    el.addEventListener("keydown", (e) => {
+    el.addEventListener("keydown", e => {
       if (e.key === "Enter") void preview(el.dataset.id!);
-      if(e.key===' ') {e.preventDefault();el.dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true,shiftKey:e.shiftKey}));}
-      const cards=[...document.querySelectorAll<HTMLElement>('.page-card')];
-      const index=cards.indexOf(el);
-      const direction=e.key==='ArrowRight'||e.key==='ArrowDown'?1:e.key==='ArrowLeft'||e.key==='ArrowUp'?-1:0;
-      const next=e.key==='Home'?0:e.key==='End'?cards.length-1:Math.max(0,Math.min(cards.length-1,index+direction));
-      if(direction || e.key==='Home' || e.key==='End') {
-        e.preventDefault();cards[next]?.focus();
-        if(e.shiftKey) {
-          if(!anchor)anchor=el.dataset.id!;
-          const ids=cards.map(card=>card.dataset.id!),a=ids.indexOf(anchor);
-          selected=new Set(ids.slice(Math.min(a,next),Math.max(a,next)+1));selection();
-        }
+      if (e.key === ' ') {
+        e.preventDefault();
+        selectCard(el,e.shiftKey,e.ctrlKey);
+      }
+      const cards = [...document.querySelectorAll<HTMLElement>('.page-card')];
+      const index = cards.indexOf(el);
+      const direction = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 :
+        e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+      if (direction || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? cards.length-1 :
+          Math.max(0,Math.min(cards.length-1,index+direction));
+        cards[next].focus();
+        if (!e.ctrlKey || e.shiftKey) selectCard(cards[next],e.shiftKey,e.ctrlKey);
       }
     });
     el.addEventListener("dragstart", (e) => {
@@ -548,7 +572,7 @@ async function loadPaper(root: HTMLElement, generation?: number) {
     const p = pageById(el.dataset.page!);
     if (!p) continue;
     const width = root.classList.contains("preview-paper") ? 1400 : 400,
-      key = `${p.source}:${p.index}:${width}`;
+      key = JSON.stringify([state.activeTab,p.source,p.index,width,p.text_edits]);
     try {
       if (!cache.has(key))
         cache.set(
@@ -707,10 +731,31 @@ async function importPaths(paths: string[]) {
 }
 async function switchMode(mode:'view'|'edit') {
   if(busy)return false;
-  if(mode==='edit' && state.document.mode!=='edit' && state.signed && !await confirm(f('signed'),{title:f('edit'),kind:'warning'}))return false;
-  const fromView=state.document.mode==='view'&&mode==='edit';
-  if(fromView){const group=state.project.groups.find(g=>g.id===activeGroup);const position=readerPositions.get(activeGroup);const page=group?.pages[position?.page??0];if(page){selected=new Set([page.id]);anchor=page.id;}}
-  try {state=await work(f('loading'),()=>call<Snapshot>({op:'set_mode',mode}));render();if(fromView)requestAnimationFrame(()=>document.querySelector<HTMLElement>(`.page-card[data-id="${anchor}"]`)?.scrollIntoView({block:'center'}));return true;}catch(error){toast(String(error),true);return false;}
+  if(state.document.mode===mode)return true;
+  if(mode==='edit' && state.signed && !await confirm(f('signed'),{title:f('editPdf'),kind:'warning'}))return false;
+
+  reader?.rememberPosition();
+  const position=readerSessions.get(readerKey())?.position;
+  const group=state.project.groups.find(group=>group.id===activeGroup);
+  const readingPage=mode==='edit'?group?.pages[position?.page??0]:undefined;
+  try {
+    state=await work(f('loading'),()=>
+      call<Snapshot>({op:'set_mode',mode,groupId:activeGroup || undefined})
+    );
+    if(readingPage){
+      selected=new Set([readingPage.id]);
+      anchor=readingPage.id;
+    }
+    render();
+    if(mode==='view')reader?.focus();
+    if(readingPage)requestAnimationFrame(()=>{
+      document.querySelector<HTMLElement>(`.page-card[data-id="${readingPage.id}"]`)?.scrollIntoView({block:'center'});
+    });
+    return true;
+  }catch(error){
+    toast(String(error),true);
+    return false;
+  }
 }
 async function choosePdf() {
   if(busy)return;
@@ -819,27 +864,34 @@ async function exportDialog(groups: string[] = []) {
     let decorations;
     try { decorations = readDecorationFields(decorationDefaults, decorationSelection); }
     catch(err) { toast(String(err),true); return; }
+    let settings: PdfSettings | undefined;
     if(format === 'pdf') {
       try {
         const input = readOutputFields();
-        input.settings.decorations = decorations;
-        if(!await change({op:'set_output_settings',groups,settings:input.settings,preserveDecorations:!applyDecorations})) return;
+        settings = {...input.settings,decorations};
         password = input.password;
       } catch(err) { toast(String(err),true); return; }
     }
-    if(format !== 'pdf' && applyDecorations && !await change({op:'set_decorations',groups,settings:decorations})) return;
-    closeDialog();
+    const fromViewer=state.document.mode==='view';
+    const result=await documentWorkflow(async()=>{
+      try {
+        if(fromViewer && !await switchMode('edit'))return;
+        if(settings && !await change({op:'set_output_settings',groups,settings,preserveDecorations:!applyDecorations}))return;
+        if(!settings && applyDecorations && !await change({op:'set_decorations',groups,settings:decorations}))return;
+        closeDialog();
+        return await work(t("ui050"), () =>
+          call<ExportResult>({op:"prepare_export",format,quality,groups,password}),
+        );
+      } catch(err) {
+        toast(String(err),true);
+        return;
+      } finally {
+        password=undefined;
+        if(fromViewer && state.document.mode==='edit')await switchMode('view');
+      }
+    });
+    if(!result)return;
     try {
-      const result = await work(t("ui050"), () =>
-        call<ExportResult>({
-          op: "prepare_export",
-          format,
-          quality,
-          groups,
-          password,
-        }),
-      );
-      password = undefined;
       const unmet = result.reports.some(r=>r.met_target===false);
       const confirmDialog = dialog(
         t("ui051"),
@@ -877,7 +929,7 @@ async function exportDialog(groups: string[] = []) {
             multiple: false,
             title: t("ui056"),
           });
-          if (!path) return;
+          if (!path) {if(fromViewer)closeDialog();return;}
           const conflicts = await call<string[]>({
             op: "export_conflicts",
             path,
@@ -909,10 +961,20 @@ async function exportDialog(groups: string[] = []) {
       };
     } catch (err) {
       toast(String(err), true);
-    } finally {
-      password = undefined;
     }
   };
+}
+async function editPageText(page: Page, tool: 'add'|'edit', back?: () => void) {
+  if(!state.document.capabilities.modify_text) return;
+  const editor = await openTextEditor({page,tool,call,change,dialog,notice:toast,save:()=>savePdf(false)});
+  const d=$<HTMLDialogElement>('#dialog');
+  if(d.open){
+    pendingTextCommit=editor.commit;
+    d.addEventListener('close',()=>{
+      pendingTextCommit=null;
+      if(back && !d.open && !editor.saving()) back();
+    },{once:true});
+  }
 }
 async function preview(id: string) {
   const p = pageById(id);
@@ -936,7 +998,21 @@ async function preview(id: string) {
       ) }),
     true,
   );
-  await loadPaper($(".preview-paper"));
+  const previewDialog=$<HTMLDialogElement>('#dialog');
+  if(state.document.capabilities.modify_text){
+    const tools=document.createElement('div');
+    tools.className='dialog-actions';
+    tools.innerHTML=btn('preview-edit-text',f('editText'));
+    tools.querySelector('button')!.onclick=async()=>{
+      const closed=new Promise<void>(resolve=>previewDialog.addEventListener('close',()=>resolve(),{once:true}));
+      closeDialog();
+      await closed;
+      try {await editPageText(p,'edit',()=>void preview(id));}
+      catch(error){toast(String(error),true);await preview(id);}
+    };
+    previewDialog.querySelector('.dialog-title')!.after(tools);
+  }
+  void loadPaper($(".preview-paper"));
   const choose = (cid: string) => {
     const c = p.comments.find((c) => c.id === cid);
     $<HTMLSelectElement>("#comment-select").value = cid;
@@ -1080,7 +1156,7 @@ async function officeImport() {
       sheets,
     }),
   );
-  dialog(
+  const d=dialog(
     t("ui074"),
     t("ui075", { p0: result.pages, p1: result.preview, p2: result.pages }),
     true,
@@ -1091,9 +1167,16 @@ async function officeImport() {
       index: Number((e.target as HTMLInputElement).value) - 1,
     });
   });
+  let accepted=false;
+  d.addEventListener('close',()=>{
+    if(!accepted)void call({op:'discard_office'}).catch(error=>toast(String(error),true));
+  },{once:true});
   $("#accept-office").onclick = async () => {
+    const fromViewer=state.document.mode==='view';
+    if(!await switchMode("edit"))return;
+    accepted=true;
     closeDialog();
-    await change({ op: "accept_office" });
+    if(!await change({ op: "accept_office" }) && fromViewer)await switchMode('view');
   };
 }
 async function action(name: string, el: HTMLElement) {
@@ -1146,7 +1229,7 @@ async function action(name: string, el: HTMLElement) {
     case 'add-text': {
       if(!await switchMode('edit'))break;
       const page=[...selected].map(pageById).find(Boolean)??state.project.groups.find(g=>g.id===activeGroup)?.pages[0];
-      if(page){const editor=await openTextEditor({page,tool:name==='add-text'?'add':'edit',call,change,dialog,notice:toast,save:()=>savePdf(false)});const d=$<HTMLDialogElement>('#dialog');if(d.open){pendingTextCommit=editor.commit;d.addEventListener('close',()=>{pendingTextCommit=null;},{once:true});}}
+      if(page) await editPageText(page,name==='add-text'?'add':'edit');
       break;
     }
     case "import": {
@@ -1179,13 +1262,12 @@ async function action(name: string, el: HTMLElement) {
     case "group":
       activeGroup = el.dataset.id!;
       state=await call({op:'active_document',groupId:activeGroup});
-      if(state.document.mode==='view')render();else $(`#group-${activeGroup}`).scrollIntoView({ behavior: "smooth" });
+      if(state.document.mode==='view')render();else {selection();$(`#group-${activeGroup}`).scrollIntoView({ behavior: "smooth" });}
       break;
     case "group-export":
       await exportDialog([el.dataset.id!]);
       break;
     case "export":
-      if(!await switchMode("edit"))break;
       await exportDialog();
       break;
     case "split":
@@ -1271,7 +1353,6 @@ async function action(name: string, el: HTMLElement) {
       break;
     }
     case "office":
-      if(!await switchMode("edit"))break;
       await officeImport();
       break;
     case "help":

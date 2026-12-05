@@ -61,6 +61,7 @@ fn project_contains_input_bytes_and_roundtrips() {
                 width: 10.,
                 height: 20.,
                 rotation: 90,
+                copy_restricted: false,
                 comments: vec![],
                 text_edits: Default::default(),
             }],

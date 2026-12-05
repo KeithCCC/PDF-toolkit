@@ -143,6 +143,17 @@ fn replace_english_and_add_japanese_searchable_text() {
         .unwrap()
         .iter()
         .any(|r| r.text_box.as_ref().is_some_and(|b| b.id == "box1")));
+    let (_, pages) = e.import(&source, None, "reader").unwrap();
+    let glyphs = serde_json::to_value(e.reader_glyphs(&out, None, &pages[0]).unwrap()).unwrap();
+    let selectable: String = glyphs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|glyph| glyph["text"].as_str().unwrap())
+        .collect();
+    assert!(selectable.contains("Replacement English"));
+    assert!(selectable.contains("日本語の編集を確認"));
+    assert!(!selectable.contains("Koharu PDF - Page 1"));
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../output/verification/text-editing");
     std::fs::create_dir_all(&dir).unwrap();

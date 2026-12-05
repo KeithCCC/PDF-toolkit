@@ -26,6 +26,52 @@ pub struct TextMatch {
     rectangles: Vec<[f32; 4]>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderLink {
+    pub rect: [f32; 4],
+    pub page_index: u16,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(serde::Serialize)]
+pub struct ReaderGlyph {
+    text: char,
+    rect: Option<[f32; 4]>,
+    angle: f32,
+}
+
+const READER_EXTENT: i32 = 10_000;
+
+fn reader_point(page: &PdfPage, x: PdfPoints, y: PdfPoints) -> Result<(f32, f32)> {
+    let config = PdfRenderConfig::new().set_fixed_size(READER_EXTENT, READER_EXTENT);
+    let (x, y) = page.points_to_pixels(x, y, &config)?;
+    Ok((
+        x as f32 / READER_EXTENT as f32,
+        y as f32 / READER_EXTENT as f32,
+    ))
+}
+
+fn reader_rect(page: &PdfPage, bounds: PdfRect) -> Option<[f32; 4]> {
+    let (x1, y1) = reader_point(page, bounds.left(), bounds.top()).ok()?;
+    let (x2, y2) = reader_point(page, bounds.right(), bounds.bottom()).ok()?;
+    let (left, top) = (x1.min(x2).max(0.), y1.min(y2).max(0.));
+    let (right, bottom) = (x1.max(x2).min(1.), y1.max(y2).min(1.));
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
+
+fn permission_bits(doc: &Document) -> Option<u32> {
+    doc.trailer
+        .get(b"Encrypt")
+        .ok()
+        .and_then(|v| doc.dereference(v).ok())
+        .and_then(|(_, o)| o.as_dict().ok())
+        .and_then(|d| d.get(b"P").ok())
+        .and_then(|v| v.as_i64().ok())
+        .map(|v| v as u32)
+}
+
 fn render_rotation(degrees: i32) -> PdfPageRenderRotation {
     match degrees {
         90 => PdfPageRenderRotation::Degrees90,
@@ -36,6 +82,113 @@ fn render_rotation(degrees: i32) -> PdfPageRenderRotation {
 }
 
 impl Engine {
+    pub fn reader_glyphs(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        item: &Page,
+    ) -> Result<Vec<ReaderGlyph>> {
+        if item.copy_restricted {
+            return Ok(Vec::new());
+        }
+        let _guard = operation_lock()?;
+        let document = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        let mut page = document.pages().get(item.index as i32)?;
+        let rotation = render_rotation(item.rotation);
+        if page.rotation()? != rotation {
+            page.set_rotation(rotation);
+        }
+        let text = page.text()?;
+        let mut glyphs = Vec::new();
+        for character in text.chars().iter() {
+            let Some(value) = character.unicode_char() else {
+                continue;
+            };
+            if value.is_control() && value != '\n' {
+                continue;
+            }
+            let rect = character
+                .loose_bounds()
+                .ok()
+                .or_else(|| character.tight_bounds().ok())
+                .and_then(|bounds| reader_rect(&page, bounds));
+            if rect.is_some()
+                || value == '\n'
+                || (value == ' ' && character.is_generated().unwrap_or(false))
+            {
+                glyphs.push(ReaderGlyph {
+                    text: value,
+                    rect,
+                    angle: item.rotation as f32 - character.angle_degrees().unwrap_or(0.),
+                });
+            }
+        }
+        Ok(glyphs)
+    }
+
+    pub fn reader_links(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        item: &Page,
+        target_rotation: impl Fn(u16) -> Option<i32>,
+    ) -> Result<Vec<ReaderLink>> {
+        use PdfDestinationViewSettings::*;
+        let _guard = operation_lock()?;
+        let document = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        let mut page = document.pages().get(item.index as i32)?;
+        let rotation = render_rotation(item.rotation);
+        if page.rotation()? != rotation {
+            page.set_rotation(rotation);
+        }
+        let mut links = Vec::new();
+        for link in page.links().iter() {
+            let Some(destination) = link.destination() else {
+                continue;
+            };
+            let (Ok(bounds), Ok(index)) = (link.rect(), destination.page_index()) else {
+                continue;
+            };
+            let Ok(index) = u16::try_from(index) else {
+                continue;
+            };
+            let (Some(rect), Some(degrees)) = (reader_rect(&page, bounds), target_rotation(index))
+            else {
+                continue;
+            };
+            let mut target = document.pages().get(index as i32)?;
+            let rotation = render_rotation(degrees);
+            if target.rotation()? != rotation {
+                target.set_rotation(rotation);
+            }
+            let boxes = target.boundaries();
+            let crop = boxes.crop().or_else(|_| boxes.media())?.bounds;
+            let (x, y) = match destination.view_settings().unwrap_or(Unknown) {
+                SpecificCoordinatesAndZoom(x, y, _) => (x, y),
+                FitPageHorizontallyToWindow(y) | FitBoundsHorizontallyToWindow(y) => (None, y),
+                FitPageVerticallyToWindow(x) | FitBoundsVerticallyToWindow(x) => (x, None),
+                FitPageToRectangle(rect) => (Some(rect.left()), Some(rect.top())),
+                _ => {
+                    links.push(ReaderLink {
+                        rect,
+                        page_index: index,
+                        x: 0.,
+                        y: 0.,
+                    });
+                    continue;
+                }
+            };
+            let (x, y) = reader_point(&target, x.unwrap_or(crop.left()), y.unwrap_or(crop.top()))?;
+            links.push(ReaderLink {
+                rect,
+                page_index: index,
+                x: x.clamp(0., 1.),
+                y: y.clamp(0., 1.),
+            });
+        }
+        Ok(links)
+    }
+
     pub fn search_document_pages(
         &self,
         bytes: &[u8],
@@ -46,10 +199,6 @@ impl Engine {
     ) -> Result<Vec<TextMatch>> {
         let _guard = operation_lock()?;
         let document = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
-        // Map to a square coordinate space without allocating a bitmap.
-        const EXTENT: i32 = 10_000;
-        let config = PdfRenderConfig::new().set_fixed_size(EXTENT, EXTENT);
-        let fraction = |px: i32| px.clamp(0, EXTENT) as f32 / EXTENT as f32;
         let mut matches = Vec::new();
         for item in pages {
             let mut page = document.pages().get(item.index as i32)?;
@@ -60,18 +209,10 @@ impl Engine {
             let text = page.text()?;
             let search = text.search(query, &PdfSearchOptions::new())?;
             while let Some(result) = search.find_next() {
-                let mut rectangles = Vec::new();
-                for segment in result.iter() {
-                    let bounds = segment.bounds();
-                    let (x1, y1) = page.points_to_pixels(bounds.left(), bounds.top(), &config)?;
-                    let (x2, y2) =
-                        page.points_to_pixels(bounds.right(), bounds.bottom(), &config)?;
-                    let (left, top) = (fraction(x1.min(x2)), fraction(y1.min(y2)));
-                    let (right, bottom) = (fraction(x1.max(x2)), fraction(y1.max(y2)));
-                    if right > left && bottom > top {
-                        rectangles.push([left, top, right - left, bottom - top]);
-                    }
-                }
+                let rectangles: Vec<_> = result
+                    .iter()
+                    .filter_map(|segment| reader_rect(&page, segment.bounds()))
+                    .collect();
                 if !rectangles.is_empty() {
                     matches.push(TextMatch {
                         page_id: item.id.clone(),
@@ -101,15 +242,7 @@ impl Engine {
             Ok(PdfSecurityHandlerRevision::Unprotected)
         );
         let p = doc.permissions();
-        let permission_bits = parsed
-            .trailer
-            .get(b"Encrypt")
-            .ok()
-            .and_then(|v| parsed.dereference(v).ok())
-            .and_then(|(_, o)| o.as_dict().ok())
-            .and_then(|d| d.get(b"P").ok())
-            .and_then(|v| v.as_i64().ok())
-            .map(|v| v as u32);
+        let permission_bits = permission_bits(&parsed);
         let allowed = |result: std::result::Result<bool, PdfiumError>, bit: u32| {
             result.unwrap_or_else(|_| permission_bits.is_some_and(|p| p & bit != 0))
         };
@@ -222,6 +355,15 @@ impl Engine {
             .pdfium
             .load_pdf_from_byte_slice(bytes, password)
             .context(crate::i18n::text("r129"))?;
+        let copy_restricted = !input
+            .permissions()
+            .can_extract_text_and_graphics()
+            .unwrap_or_else(|_| {
+                Document::load_mem(bytes)
+                    .ok()
+                    .and_then(|document| permission_bits(&document))
+                    .is_some_and(|bits| bits & 16 != 0)
+            });
         let editable = !require_all
             || match input.permissions().can_assemble_document() {
                 Ok(assemble) => {
@@ -319,6 +461,7 @@ impl Engine {
                 width: page.width().value,
                 height: page.height().value,
                 rotation,
+                copy_restricted,
                 comments,
                 text_edits: Default::default(),
             });

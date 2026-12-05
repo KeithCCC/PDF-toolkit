@@ -54,6 +54,7 @@ pub fn open_document(
                 p.width
             },
             rotation: p.rotation,
+            copy_restricted: !info.capabilities.copy_text,
             comments: vec![],
             text_edits: PageTextEdits::default(),
         })
@@ -143,7 +144,17 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
         }
         "set_mode" => {
             let mode: DocumentMode = serde_json::from_value(v["mode"].clone())?;
+            let group_id = v["groupId"].as_str();
+            if let Some(id) = group_id {
+                anyhow::ensure!(
+                    s.project.groups.iter().any(|group| group.id == id),
+                    "No such document"
+                );
+            }
             set_mode(s, e, mode)?;
+            if let Some(id) = group_id {
+                s.document.active_group = id.into();
+            }
             Ok(Some(snapshot(s)))
         }
         "active_document" => {
@@ -186,6 +197,48 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             };
             Ok(Some(json!(uri(png))))
         }
+        "reader_page_content" => {
+            let gid = field(v, "groupId")?;
+            let group = s
+                .project
+                .groups
+                .iter()
+                .find(|g| g.id == gid)
+                .context("No active document")?;
+            let index = v["index"].as_u64().unwrap_or(0) as usize;
+            let page = group.pages.get(index).context("Page out of range")?;
+            let source = s.sources.get(&page.source).context("Missing source")?;
+            let password = s.passwords.get(&page.source).map(String::as_str);
+            let target = |index| {
+                group
+                    .pages
+                    .iter()
+                    .find(|p| p.source == page.source && p.index == index)
+            };
+            let links = e
+                .reader_links(source, password, page, |index| {
+                    target(index).map(|p| p.rotation)
+                })?
+                .into_iter()
+                .filter_map(|link| {
+                    let page = target(link.page_index)?;
+                    Some(json!({"rect":link.rect,"pageId":page.id,"x":link.x,"y":link.y}))
+                })
+                .collect::<Vec<_>>();
+            // Edit initialization may decrypt the working copy. Keep the original
+            // document's permission in force when returning selectable text.
+            let glyphs = if s.document.capabilities.copy_text && !page.copy_restricted {
+                if page.text_edits.boxes.is_empty() && page.text_edits.replacements.is_empty() {
+                    e.reader_glyphs(source, password, page)?
+                } else {
+                    let bytes = e.apply_page_text_edits(source, page.index, &page.text_edits)?;
+                    e.reader_glyphs(&bytes, password, page)?
+                }
+            } else {
+                Vec::new()
+            };
+            Ok(Some(json!({"links":links,"glyphs":glyphs})))
+        }
         "search_document_pages" => {
             let gid = field(v, "groupId")?;
             let group = s
@@ -200,7 +253,10 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
                 "Invalid search query"
             );
             let start = v["start"].as_u64().unwrap_or(0) as usize;
-            let end = start.saturating_add(16).min(group.pages.len());
+            let stop = v["end"].as_u64().map_or(group.pages.len(), |end| {
+                (end as usize).min(group.pages.len())
+            });
+            let end = start.saturating_add(16).min(stop);
             let pages = group.pages.get(start..end).context("Page out of range")?;
             let mut matches = Vec::new();
             let has_edits = |p: &model::Page| {
@@ -230,7 +286,7 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             }
             Ok(Some(json!({
                 "matches": matches,
-                "nextPage": (end < group.pages.len()).then_some(end),
+                "nextPage": (end < stop).then_some(end),
             })))
         }
         "available_fonts" => Ok(Some(json!(pdf_toolkit_core::fonts::available_fonts()?))),
@@ -578,6 +634,11 @@ mod tests {
         set_mode(&mut s, &e, DocumentMode::Edit).unwrap();
         assert!(s.document.authorize("apply_text_edit").is_ok());
         assert!(s.document.authorize("rotate").is_err());
+        set_mode(&mut s, &e, DocumentMode::View).unwrap();
+        let content = handle(&mut s, &e, &json!({"op":"reader_page_content","index":0}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(content["glyphs"], json!([]));
     }
     #[test]
     fn opening_in_view_then_editing_keeps_clean_saved_state() {

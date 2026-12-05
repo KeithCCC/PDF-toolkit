@@ -888,3 +888,22 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .file-tab-close {height:26px;width:23px;flex:none;padding:1px;font-size:15px;border:0;border-radius:0 5px 0 0;background:transparent}
 .file-tab.active .file-tab-select {font-weight:600}
 .app-shell[data-focus="true"] .file-tabs {display:none}
+
+.primary-toolbar > [data-action="toggle-mode"] { width: 130px; }
+#pdf-save-status { flex: none; color: var(--text); font-weight: 600; font-size: 12px; }
+#pdf-save-status { min-width: 76px; }
+.selection-summary { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-paper { container-type: size; min-width: 0; }
+.reader-paper figcaption { user-select: none; pointer-events: none; }
+.reader-page-content { position: absolute; z-index: 2; inset: 0; color: transparent; pointer-events: none; white-space: pre-wrap; }
+.reader-glyph { position: absolute; z-index: 1; line-height: 1; cursor: text; pointer-events: auto; user-select: text; }
+.reader-glyph::selection { background: #347cda66; color: transparent; }
+.reader-page-link { position: absolute; min-width: 0; padding: 0; border-radius: 0; opacity: 0; pointer-events: auto; }
+.reader-page-link:focus-visible { z-index: 2; opacity: 1; background: #347cda22; }
+.text-tools [aria-pressed="true"] { background: var(--active-bg); border-color: var(--focus-ring); }
+.text-draft-actions { position: sticky; bottom: 0; z-index: 2; background: var(--bar-bg); padding-block: 8px; }
+
+@media (max-width: 850px) {
+  .primary-toolbar { height: auto; min-height: 48px; flex-wrap: wrap; }
+  #reader-controls-host { order: 1; flex: 1 1 100%; }
+}

@@ -24,6 +24,8 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub rotation: i32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copy_restricted: bool,
     pub comments: Vec<Comment>,
     #[serde(default)]
     pub text_edits: crate::text::PageTextEdits,

@@ -71,3 +71,24 @@ with zipfile.ZipFile(output / "missing-font.pdftk", "w", zipfile.ZIP_DEFLATED) a
     archive.writestr("sources/portable-source.pdf", doc.tobytes())
 doc.close()
 print(f"Created synthetic viewer inputs in {output}")
+
+# Linked Japanese text, a rotated cropped destination, and an image-only page.
+with pdf.open() as doc:
+    doc.new_page(width=450, height=650)
+    doc.new_page(width=450, height=650)
+    doc.new_page(width=450, height=650)
+    doc[0].insert_text((50, 80), "Go to the Japanese text")
+    doc[0].insert_link({"kind": pdf.LINK_GOTO,
+                        "from": pdf.Rect(49, 65, 190, 86),
+                        "page": 1, "to": pdf.Point(150, 320)})
+    doc[1].insert_text((150, 320), "日本語の文書", fontsize=20, fontname="Noto",
+                       fontfile=str(root / "assets/fonts/NotoSansJP.ttf"))
+    doc[1].insert_text((6, 50), "Outside CropBox", fontsize=5)
+    doc[1].set_cropbox(pdf.Rect(60, 90, 400, 610))
+    doc[1].set_rotation(90)
+    # An embedded image with no accompanying text objects.
+    pix = pdf.Pixmap(pdf.csRGB, pdf.IRect(0, 0, 16, 16), False)
+    pix.clear_with(100)
+    doc[2].insert_image(pdf.Rect(50, 80, 400, 580), pixmap=pix)
+    doc.subset_fonts()
+    doc.save(output / "reader-interactions.pdf", garbage=4, deflate=True)
