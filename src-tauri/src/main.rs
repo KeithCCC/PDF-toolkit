@@ -31,7 +31,7 @@ mod windows_context;
 #[derive(Default)]
 pub(crate) struct Session {
     document: pdf_toolkit_core::document::DocumentState,
-    document_info: Option<pdf_toolkit_core::document::DocumentInfo>,
+    document_info: Option<(String, pdf_toolkit_core::document::DocumentInfo)>,
     edit_initialized: bool,
     protected: bool,
     signed: bool,

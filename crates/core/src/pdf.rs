@@ -40,6 +40,8 @@ pub struct ReaderGlyph {
     text: char,
     rect: Option<[f32; 4]>,
     angle: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 const READER_EXTENT: i32 = 10_000;
@@ -88,6 +90,16 @@ impl Engine {
         password: Option<&str>,
         item: &Page,
     ) -> Result<Vec<ReaderGlyph>> {
+        self.reader_glyphs_for_page(bytes, password, item, true)
+    }
+
+    pub fn reader_glyphs_for_page(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        item: &Page,
+        may_have_saved_text_boxes: bool,
+    ) -> Result<Vec<ReaderGlyph>> {
         if item.copy_restricted {
             return Ok(Vec::new());
         }
@@ -98,6 +110,55 @@ impl Engine {
         if page.rotation()? != rotation {
             page.set_rotation(rotation);
         }
+        // Group membership compares PDFium object handles. The origin only
+        // narrows the lookup, so perfectly overlapping objects stay distinct.
+        let origin = |obj: &PdfPageObject| {
+            obj.matrix()
+                .ok()
+                .map(|m| (m.e().to_bits(), m.f().to_bits()))
+        };
+        let mut sources = Vec::new();
+        let mut origins: HashMap<_, Vec<usize>> = HashMap::new();
+        let mut add = |obj, id: String| {
+            if let Some(key) = origin(&obj) {
+                if let Ok(group) = PdfPageGroupObject::from_vec(&page, vec![obj]) {
+                    origins.entry(key).or_default().push(sources.len());
+                    sources.push((group, id));
+                }
+            }
+        };
+        let forms: Vec<_> = if may_have_saved_text_boxes {
+            page.objects()
+                .iter()
+                .filter(|obj| obj.as_x_object_form_object().is_some())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !forms.is_empty() {
+            let boxes = crate::text::reader_form_boxes(bytes, item.index).unwrap_or_default();
+            if boxes.len() == forms.len() {
+                for (form, id) in forms.iter().zip(boxes) {
+                    let Some(id) = id else { continue };
+                    for child in form.as_x_object_form_object().unwrap().iter() {
+                        if child.as_text_object().is_some() {
+                            add(child, format!("b:{id}"));
+                        }
+                    }
+                }
+            }
+        }
+        for (native_index, obj) in page
+            .objects()
+            .iter()
+            .filter(|obj| obj.as_text_object().is_some())
+            .enumerate()
+        {
+            if crate::text::supports_native_text(&obj).unwrap_or(false) {
+                add(obj, format!("n:{native_index}"));
+            }
+        }
+        let mut previous: Option<usize> = None;
         let text = page.text()?;
         let mut glyphs = Vec::new();
         for character in text.chars().iter() {
@@ -120,6 +181,17 @@ impl Engine {
                     text: value,
                     rect,
                     angle: item.rotation as f32 - character.angle_degrees().unwrap_or(0.),
+                    source: character.text_object().ok().and_then(|obj| {
+                        let obj = obj.into();
+                        if !previous.is_some_and(|i| sources[i].0.contains(&obj)) {
+                            previous = origins
+                                .get(&origin(&obj)?)?
+                                .iter()
+                                .copied()
+                                .find(|&i| sources[i].0.contains(&obj));
+                        }
+                        previous.map(|i| sources[i].1.clone())
+                    }),
                 });
             }
         }
@@ -253,14 +325,20 @@ impl Engine {
             annotate: allowed(p.can_add_or_modify_text_annotations(), 32),
             modify_text: allowed(p.can_modify_document_content(), 8),
         };
+        let page_ids = parsed.get_pages();
         let pages = doc
             .pages()
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(index, p)| {
                 Ok(DocumentPageInfo {
                     width: p.width().value,
                     height: p.height().value,
                     rotation: p.rotation()?.as_degrees() as i32,
+                    has_saved_text_boxes: page_ids
+                        .get(&(index as u32 + 1))
+                        .and_then(|id| parsed.get_dictionary(*id).ok())
+                        .is_none_or(|d| d.has(b"KoharuTextBoxes")),
                 })
             })
             .collect::<Result<Vec<_>>>()?;

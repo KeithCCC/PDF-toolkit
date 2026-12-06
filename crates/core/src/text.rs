@@ -296,6 +296,59 @@ fn saved_boxes(doc: &Document, page: ObjectId) -> Vec<SavedBox> {
         })
         .collect()
 }
+
+// Match the page's Form invocations to PDFium's top-level Form objects in
+// drawing order. Only validated Koharu boxes can become edit targets.
+pub(crate) fn reader_form_boxes(bytes: &[u8], page_index: u16) -> Result<Vec<Option<String>>> {
+    let doc = Document::load_mem(bytes)?;
+    let page = *doc
+        .get_pages()
+        .get(&(u32::from(page_index) + 1))
+        .context("Page missing")?;
+    let boxes = saved_boxes(&doc, page);
+    if boxes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resources = inherited(&doc, page, b"Resources")?;
+    let xobjects = doc
+        .dereference(resources.as_dict()?.get(b"XObject")?)?
+        .1
+        .as_dict()?;
+    let mut forms = Vec::new();
+    for op in Content::decode(&doc.get_page_content(page))?.operations {
+        if op.operator != "Do" {
+            continue;
+        }
+        let name = op
+            .operands
+            .first()
+            .context("Missing XObject name")?
+            .as_name()?;
+        let stream = doc.dereference(xobjects.get(name)?)?.1.as_stream()?;
+        if stream.dict.get(b"Subtype")?.as_name()? == b"Form" {
+            forms.push(
+                boxes
+                    .iter()
+                    .find(|b| b.resource.as_bytes() == name)
+                    .map(|b| b.text_box.id.clone()),
+            );
+        }
+    }
+    Ok(forms)
+}
+
+pub(crate) fn supports_native_text(obj: &PdfPageObject) -> Result<bool> {
+    let t = obj.as_text_object().context("Not a text object")?;
+    let m = obj.matrix()?;
+    Ok(m.b().abs() < 0.001
+        && m.c().abs() < 0.001
+        && m.a() > 0.
+        && m.d() > 0.
+        && (m.a() - m.d()).abs() < 0.001
+        && t.render_mode() == PdfPageTextRenderMode::FilledUnstroked
+        && obj.fill_color()?.alpha() == 255
+        && obj.get_clip_path().is_none_or(|c| c.is_empty()))
+}
 // The resource can survive an external deletion or move. Only restore metadata
 // when exactly one invocation still has the geometry that Koharu wrote.
 fn valid_box_placement(doc: &Document, page: ObjectId, record: &SavedBox) -> bool {
@@ -397,14 +450,7 @@ impl Engine {
             if let Some(t) = obj.as_text_object() {
                 let bounds = obj.bounds()?.to_rect();
                 let m = obj.matrix()?;
-                let supported = m.b().abs() < 0.001
-                    && m.c().abs() < 0.001
-                    && m.a() > 0.
-                    && m.d() > 0.
-                    && (m.a() - m.d()).abs() < 0.001
-                    && t.render_mode() == PdfPageTextRenderMode::FilledUnstroked
-                    && obj.fill_color()?.alpha() == 255
-                    && obj.get_clip_path().is_none_or(|c| c.is_empty());
+                let supported = supports_native_text(&obj)?;
                 let color = obj.fill_color()?;
                 let family = t.font().name();
                 let style = TextStyle {

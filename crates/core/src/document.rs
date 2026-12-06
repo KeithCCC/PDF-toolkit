@@ -32,6 +32,8 @@ pub struct DocumentPageInfo {
     pub width: f32,
     pub height: f32,
     pub rotation: i32,
+    #[serde(default)]
+    pub has_saved_text_boxes: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocumentInfo {

@@ -3,17 +3,20 @@ import { f } from './feature-text';
 import { getLocale } from './i18n/index';
 import { mountInlineText } from './inline-text';
 import { pagePoint } from './document';
+import type {SelectedText} from './reader-selection';
 export type TextStyle={ font_family: string; font_size: number; bold: boolean; italic: boolean; underline: boolean; color: string; alignment: string ;};
 export type TextBox={ id: string; text: string; x: number; y: number; width: number; height: number; style: TextStyle ;};
 type Locator={ object_index: number; fingerprint: string; box_id: string|null ;};
 type Region={ locator: Locator; text: string; x: number; y: number; width: number; height: number; style: TextStyle; supported: boolean; reason: string|null; text_box: TextBox|null ;};
 export type TextEdits={ boxes: TextBox[]; replacements: { locator: Locator; replacement: TextBox ;}[] ;};
 type Font={ id: string; family: string; bold: boolean; italic: boolean ;};
-type Context={ page: { id: string; width: number; height: number; rotation: number ;}; call: <T=any>(request: object) => Promise<T>; change: (request: object) => Promise<boolean>; dialog: (title: string,body: string,wide?: boolean) => HTMLDialogElement; notice: (message: string,error?: boolean) => void; documentName:string; pageNumber:number; pageCount:number; canOrganize:boolean; navigate:(mode:'view'|'edit')=>void; onClose:(save:boolean)=>void ;};
+type Context={ page: { id: string; width: number; height: number; rotation: number ;}; call: <T=any>(request: object) => Promise<T>; change: (request: object) => Promise<boolean>; dialog: (title: string,body: string,wide?: boolean) => HTMLDialogElement; notice: (message: string,error?: boolean) => void; documentName:string; pageNumber:number; pageCount:number; canOrganize:boolean; navigate:(mode:'view'|'edit')=>void; onClose:(save:boolean)=>void; target?:SelectedText; };
+type SelectionItem={kind:'new'|'native'|'pending';box:TextBox;locator?:Locator};
 const escape=(s: unknown) => String(s??'').replace(/[&<>"']/g,c => ({ '&': '&amp;','<': '&lt;','>': '&gt;','"': '&quot;',"'": '&#39;' }[c]!));
 export async function openTextEditor(c: Context) {
   const [fonts]=await Promise.all([c.call<Font[]>({ op: 'available_fonts' })]);
-  const page=c.page; let selection: { kind: 'new'|'native'|'pending'; box: TextBox; locator?: Locator ;}|null=null;
+  const page=c.page; let selection:SelectionItem|null=null;
+  const readerTargets=new Map<string,SelectionItem|null>();
   const d=c.dialog(c.documentName,`<div class="text-mode-toolbar"><span class="text-page-number">${f('page')} ${c.pageNumber} / ${c.pageCount}</span></div><div id="text-font-repair" hidden></div><div class="text-editor-layout"><div class="text-page-scroll"><div class="text-page" style="aspect-ratio:${page.width}/${page.height}"><img id="text-page-image" alt="PDF"><div id="text-regions"></div><div class="inline-frame" hidden><svg aria-hidden="true" preserveAspectRatio="none"></svg><textarea id="text-content" aria-label="${f('inlineText')}" spellcheck="false"></textarea><span class="inline-resize" aria-hidden="true"></span></div></div></div><form id="text-editor-form"><p id="text-tool-help">${f('selectText')}</p>${page.rotation % 360 ? `<p class="hint">${f('originalOrientation')}</p>` : ''}<p id="text-layout-note" role="status"></p><fieldset id="text-controls" disabled><label>${f('font')}<select id="text-font">${[...new Map(fonts.map(font => [font.id,font])).values()].map(font => `<option value="${escape(font.id)}">${escape(font.family)}</option>`).join('')}</select></label><label>${f('size')}<input id="text-size" type="number" min="6" max="144" step="0.5"></label><div class="text-style-checks">${(['bold','italic','underline'] as const).map(k => `<label><input type="checkbox" id="text-${k}">${f(k)}</label>`).join('')}</div><p id="text-font-note" class="hint"></p><div class="text-geometry">${(['x','y','width','height'] as const).map(k => `<label>${f(k)} (pt)<input id="text-${k}" type="number" step="0.1" min="${k==='width'||k==='height'? 10:0}" max="3000"></label>`).join('')}</div><label>${f('color')}<input id="text-color" type="color"></label><label>${f('align')}<select id="text-align">${(['left','center','right'] as const).map(k => `<option value="${k}">${f(k)}</option>`).join('')}</select></label><div class="dialog-actions"><button type="button" id="text-delete">${f('remove')}</button><button type="submit" class="primary">${f('apply')}</button></div></fieldset></form></div><div class="dialog-actions text-draft-actions"><button type="button" id="text-discard-input">${f('discardInput')}</button><button type="button" id="text-apply-close" class="primary">${f('applyClose')}</button></div>`,true);
   const $=<T extends HTMLElement=HTMLElement>(selector: string) => d.querySelector<T>(selector)!;
   d.classList.add('text-workspace');
@@ -89,6 +92,11 @@ export async function openTextEditor(c: Context) {
   }
   function draw() {
     overlays.replaceChildren();
+    readerTargets.clear();
+    let nativeIndex=0;
+    function register(key:string,item:SelectionItem){
+      readerTargets.set(key,readerTargets.has(key)?null:item);
+    }
     for(const region of data.regions){
       const replacement=data.edits.replacements.find(edit=>JSON.stringify(edit.locator)===JSON.stringify(region.locator));
       const existing=replacement?.replacement??region.text_box;
@@ -97,15 +105,20 @@ export async function openTextEditor(c: Context) {
         width:Math.min(page.width-region.x,Math.max(30,region.width)),
         height:Math.min(page.height-region.y,Math.max(region.height,50)),style:region.style,
       };
+      const key=existing?'b:'+box.id:'n:'+nativeIndex++;
       if(!box.text)continue;
+      const item:SelectionItem={kind:'native',box,locator:region.locator};
+      if(region.supported)register(key,item);
       // The editable replacement has room for new lines. Only the printed text
       // should intercept clicks until a replacement exists.
       const hitBox=existing ? box
         : {...box,width:Math.max(1,region.width),height:Math.max(1,region.height)};
-      put(hitBox,box.id,e=>select({kind:'native',box:structuredClone(box),locator:region.locator},e),region.supported,region.reason);
+      put(hitBox,box.id,e=>select(structuredClone(item),e),region.supported,region.reason);
     }
     for(const box of data.edits.boxes){
-      put(box,box.id,e=>select({kind:'pending',box:structuredClone(box)},e));
+      const item:SelectionItem={kind:'pending',box};
+      register('b:'+box.id,item);
+      put(box,box.id,e=>select(structuredClone(item),e));
     }
 
   }
@@ -230,5 +243,24 @@ export async function openTextEditor(c: Context) {
     c.onClose(saving);
   },{once:true});
   await reload();
+  if(live && c.target){
+    const target=c.target;
+    const item=readerTargets.get(target.source);
+    const value=item?.box.text.replace(/\r\n?/g,'\n')??'';
+    // Reader line breaks can be generated during layout. Map the object's
+    // UTF-16 offsets back to the textarea, retaining its explicit newlines.
+    const offsets:number[]=[];
+    for(let i=0;i<value.length;i++)if(value[i]!=='\n')offsets.push(i);
+    if(item && value.replace(/\n/g,'')===target.objectText && target.start<target.end &&
+        target.start>=0 && target.end<=offsets.length){
+      selectNow(structuredClone(item));
+      frame.scrollIntoView({block:'nearest',inline:'nearest'});
+      focusText();
+      input.setSelectionRange(offsets[target.start],offsets[target.end-1]+1);
+    }else{
+      c.notice(f('selectionUnavailable'),true);
+      d.close();
+    }
+  }
   return {commit:commitDraft};
 }

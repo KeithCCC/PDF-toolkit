@@ -115,6 +115,7 @@ fn reading_interactions_use_real_text_and_pdf_destinations() {
     assert_eq!(text.trim(), "日本語の文書");
     for glyph in glyphs.iter().filter(|glyph| glyph["rect"].is_array()) {
         assert_eq!(glyph["angle"], 90.0);
+        assert_eq!(glyph["source"], "n:0");
         assert!(glyph["rect"]
             .as_array()
             .unwrap()

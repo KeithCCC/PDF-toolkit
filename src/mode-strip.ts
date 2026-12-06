@@ -1,4 +1,5 @@
 import {f} from './feature-text';
+import {toolbarIcon} from './toolbar-icons';
 
 const modes = [
   {id:'reading', label:'readingMode', guide:'readingGuide', action:'view-mode', editorId:'text-view-mode'},
@@ -12,12 +13,12 @@ export function createModeStrip(surface:'toolbar'|'editor') {
   strip.className='mode-strip';
   const guideId=surface+'-mode-guide';
   strip.innerHTML=`
-    <button type="button" class="mode-guide-trigger" popovertarget="${guideId}"
-      aria-label="${f('modeHelp')}" title="${f('modeHelp')}">${f('modeLabel')} <span aria-hidden="true">?</span></button>
     <div class="mode-switch" role="group" aria-label="${f('documentModes')}">
       ${modes.map(mode=>`<button type="button" data-workspace-mode="${mode.id}"
-        ${surface==='editor'?`id="${mode.editorId}"`:`data-action="${mode.action}"`}>${f(mode.label)}</button>`).join('')}
+        ${surface==='editor'?`id="${mode.editorId}"`:`data-action="${mode.action}"`}>${toolbarIcon(mode.id)}${f(mode.label)}</button>`).join('')}
     </div>
+    <button type="button" class="mode-guide-trigger" popovertarget="${guideId}"
+      aria-label="${f('modeHelp')}" title="${f('modeHelp')}"><span aria-hidden="true">?</span></button>
     <section id="${guideId}" class="mode-guide" popover="auto" aria-label="${f('modeHelp')}">
       <p>${f('modeHint')}</p>
       <dl>${modes.map(mode=>`<dt>${f(mode.label)}</dt><dd>${f(mode.guide)}</dd>`).join('')}</dl>
@@ -28,7 +29,7 @@ export function createModeStrip(surface:'toolbar'|'editor') {
     if((event as ToggleEvent).newState==='open'){
       const rect=trigger.getBoundingClientRect();
       guide.style.top=rect.bottom+6+'px';
-      guide.style.left=rect.left+'px';
+      guide.style.left=Math.max(8,Math.min(rect.left,document.documentElement.clientWidth-328))+'px';
     }
   });
   strip.querySelector('.mode-switch')!.addEventListener('click',()=>{

@@ -5,11 +5,20 @@ import path from 'node:path';
 
 // Run against the isolated reader preview with reader-search.pdf or the reproduction PDF open.
 const storeBuild = process.argv.includes('--store');
-const port = storeBuild ? 9245 : 9235;
+const suite=process.env.KOHARU_TEST_SUITE==='viewer'?'viewer':'reader';
+const port = storeBuild ? 9245 : suite==='viewer'?9225:9235;
 const {send,evaluate,waitFor,key,close}=await connectReader(port);
 
 // Exercise WebView2's pointer selection and real Ctrl+C / Ctrl+V handling.
 async function copyJapaneseText(pageIndex) {
+  if(pageIndex===2){
+    // Replace the previous page's identical clipboard text before testing the menu.
+    await key('f','KeyF',70,2);
+    await send('Input.insertText',{text:'clipboard check'});
+    await key('a','KeyA',65,2);
+    await key('c','KeyC',67,2);
+    await key('Escape','Escape',27);
+  }
   const paper = `[data-reader-page="${pageIndex}"]`;
   await evaluate(`document.querySelector('${paper}').scrollIntoView({block:'start'})`);
   await waitFor(`document.querySelectorAll('${paper} .reader-glyph').length >= 2`);
@@ -30,7 +39,11 @@ async function copyJapaneseText(pageIndex) {
   await send('Input.dispatchMouseEvent', {type:'mouseMoved', ...points[1], button:'left', buttons:1});
   await send('Input.dispatchMouseEvent', {type:'mouseReleased', ...points[1], button:'left', clickCount:1});
   assert.equal((await evaluate('window.getSelection().toString()')).trim(), '東洋');
-  await key('c', 'KeyC', 67, 2);
+  if(pageIndex===2){
+    await waitFor('document.querySelector("[data-command=copy-text]")');
+    const point=await evaluate('(()=>{const r=document.querySelector("[data-command=copy-text]").getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()');
+    for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});
+  }else await key('c', 'KeyC', 67, 2);
   await key('f', 'KeyF', 70, 2);
   await key('v', 'KeyV', 86, 2);
   assert.equal(await evaluate("document.querySelector('#reader-search-query').value.trim()"), '東洋');
@@ -39,7 +52,7 @@ async function copyJapaneseText(pageIndex) {
 
 try {
   assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),
-    storeBuild ? 'lab.dailyai.pdf-toolkit.msix.store' : 'lab.dailyai.pdf-toolkit.reader.verification');
+    storeBuild ? 'lab.dailyai.pdf-toolkit.msix.store' : `lab.dailyai.pdf-toolkit.${suite}.verification`);
   await waitFor("document.querySelectorAll('.reader-paper').length === 4");
   if (storeBuild) {
     const {version} = JSON.parse(readFileSync('package.json', 'utf8'));

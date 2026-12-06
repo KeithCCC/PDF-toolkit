@@ -49,7 +49,7 @@ try {
  await screenshot('01-viewer.png');evidence.push('PDF startup in View; read-only IPC enforcement; no recovery written');
  await click('[data-action="organize-pages"]');await wait("document.querySelector('.app-shell').dataset.mode==='edit'");
  state=await run({op:'state'});assert.equal(state.dirty,false);
- await click('.page-card');await click('[data-action="rotate-right"]');await wait(`${stateExpr}.then(s=>s&&s.dirty)`);
+ await click('.page-card');await click('.page-card.selected + .page-menu-trigger');await click('[data-command=rotate-right]');await wait(`${stateExpr}.then(s=>s&&s.dirty)`);
  await click('[data-action="save-pdf"]');await wait(`${stateExpr}.then(s=>s&&!s.dirty)`,'direct Save completes without export/destination dialogs');assert.equal(await evaluate("document.querySelector('#dialog').open"),false);
  state=await run({op:'state'});assert.equal(state.project.groups[0].pages[0].rotation,90);assert.equal(await run({op:'recovery_exists'}),false);evidence.push('Rotate then Save PDF: no settings, comparison or destination prompts; standalone saved state clean');
  await click('[data-action="edit-text"]');await wait("document.querySelector('#dialog').open && document.querySelectorAll('.text-region').length>=2",'text regions loaded');

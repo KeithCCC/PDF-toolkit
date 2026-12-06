@@ -12,6 +12,10 @@ const click=async selector=>{
     await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
 };
 const action=name=>click(`[data-action="${name}"]`);
+async function pageAction(name){
+  await click('.page-card.selected + .page-menu-trigger');
+  await click(`[data-command="${name}"]`);
+}
 async function state(){
   for(let attempt=0;attempt<100;attempt++){
     const snapshot=await evaluate("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).catch(err=>err.code==='busy'?null:Promise.reject(err))");
@@ -84,9 +88,9 @@ try {
   await click('#text-organize-mode');
   await grid();
   assert.equal(await evaluate("document.querySelector('.page-card.selected').dataset.id"),current);
-  await action('move-earlier');
+  await pageAction('move-earlier');
   await waitFor(`document.querySelectorAll('.page-card')[1]?.dataset.id===${JSON.stringify(current)}`);
-  await action('move-later');
+  await pageAction('move-later');
   await waitFor(`document.querySelectorAll('.page-card')[2]?.dataset.id===${JSON.stringify(current)}`);
   await action('edit-text');
   await editor(current);
@@ -105,7 +109,7 @@ try {
   await action('undo');
   await waitFor("document.querySelectorAll('.page-card').length===4");
   assert.deepEqual(await pageIds(),original);
-  await action('delete');
+  await pageAction('delete');
   await waitFor("document.querySelectorAll('.page-card').length===3");
   assert.ok(!(await pageIds()).includes(current));
   await action('undo');

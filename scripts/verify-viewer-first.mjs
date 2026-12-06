@@ -192,12 +192,14 @@ try{
   })()`),'日本語');
   await click('.reader-page-link');
   await wait(`${pageValue}===2`);
+  assert.equal(await evaluate("document.querySelector('.reader-thumbnails').hidden"),true);
+  await click('#toggle-reader-nav');
   await evaluate("const p=document.querySelector('#reader-page');p.value=96;p.dispatchEvent(new Event('change'));void 0");
   await wait(`${pageValue}===96`);
   assert.ok(await evaluate(`(()=>{
     const nav=document.querySelector('.reader-thumbnails').getBoundingClientRect();
     const active=document.querySelector('[aria-current=page]').getBoundingClientRect();
-    return active.top>=nav.top && active.bottom<=nav.bottom;
+    return nav.width>0 && active.top>=nav.top && active.bottom<=nav.bottom;
   })()`));
   await key('f','KeyF',70,2);
   await evaluate("const q=document.querySelector('#reader-search-query');q.value='Koharu';q.dispatchEvent(new Event('input'));void 0");
@@ -208,7 +210,10 @@ try{
   await wait(`${pageValue}===2`);
   await key('Escape','Escape',27);
   assert.equal(await evaluate(`document.activeElement===${ready}`),true);
+  await click('#reader-zoom-toggle');
+  await wait("document.querySelector('#reader-zoom-panel').matches(':popover-open')");
   await click('#reader-plus');
+  await key('Escape','Escape',27);
   const zoom=await evaluate("document.querySelector('#reader-zoom').value");
   const readingPosition=await evaluate(position);
   await click(modeButton);

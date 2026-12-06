@@ -81,7 +81,7 @@ pub fn open_document(
     output.signed_original = info.signed;
     next.protected = info.protected;
     next.signed = info.signed;
-    next.document_info = Some(info.clone());
+    next.document_info = Some((source.clone(), info.clone()));
     if let Some(pwd) = password {
         next.passwords.insert(source.clone(), pwd.into());
     }
@@ -229,7 +229,13 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             // document's permission in force when returning selectable text.
             let glyphs = if s.document.capabilities.copy_text && !page.copy_restricted {
                 if page.text_edits.boxes.is_empty() && page.text_edits.replacements.is_empty() {
-                    e.reader_glyphs(source, password, page)?
+                    let may_have_boxes = s
+                        .document_info
+                        .as_ref()
+                        .filter(|(id, _)| id == &page.source)
+                        .and_then(|(_, info)| info.pages.get(usize::from(page.index)))
+                        .is_none_or(|p| p.has_saved_text_boxes);
+                    e.reader_glyphs_for_page(source, password, page, may_have_boxes)?
                 } else {
                     let bytes = e.apply_page_text_edits(source, page.index, &page.text_edits)?;
                     e.reader_glyphs(&bytes, password, page)?

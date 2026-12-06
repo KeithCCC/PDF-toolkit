@@ -91,6 +91,14 @@ fn stretched_text_is_read_only_and_unknown_family_stays_explicit() {
     let mut stretched = vec![];
     doc.save_to(&mut stretched).unwrap();
     assert!(!e.inspect_text(&stretched, 0).unwrap()[0].supported);
+    let (_, pages) = e.import(&stretched, None, "reader").unwrap();
+    let glyphs =
+        serde_json::to_value(e.reader_glyphs(&stretched, None, &pages[0]).unwrap()).unwrap();
+    assert!(glyphs
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|g| g.get("source").is_none()));
     let mut doc = Document::load_mem(&source).unwrap();
     for obj in doc.objects.values_mut() {
         if let Ok(d) = obj.as_dict_mut() {
@@ -145,6 +153,19 @@ fn replace_english_and_add_japanese_searchable_text() {
         .any(|r| r.text_box.as_ref().is_some_and(|b| b.id == "box1")));
     let (_, pages) = e.import(&source, None, "reader").unwrap();
     let glyphs = serde_json::to_value(e.reader_glyphs(&out, None, &pages[0]).unwrap()).unwrap();
+    for (id, expected) in [
+        ("b:replacement1", "Replacement English"),
+        ("b:box1", "日本語の編集を確認二行目"),
+    ] {
+        let text: String = glyphs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["source"] == id)
+            .filter_map(|g| g["text"].as_str())
+            .collect();
+        assert_eq!(text, expected);
+    }
     let selectable: String = glyphs
         .as_array()
         .unwrap()

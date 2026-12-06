@@ -1,9 +1,12 @@
 import {createModeStrip,updateModeStrip,dismissModeGuide} from './mode-strip';
+import {toolbarIcon} from './toolbar-icons';
 import {f} from './feature-text';
+import {closeContextMenu,contextKey,openContextMenu} from './context-menu';
 import {r} from './reader-labels';
 import {retryBusy} from './ipc';
 import {resolveFileChanges,resolveAllFileChanges,type FileResolution} from './file-workflow';
 import {mountViewer,type ReaderSearchState} from './viewer';
+import type {SelectedText} from './reader-selection';
 import {openTextEditor,type TextEdits} from './text-editor';
 import type {DocumentState,ViewerPosition} from './document';
 import { t } from "./i18n/index.ts";
@@ -53,7 +56,7 @@ type Snapshot = {
 };
 const emptyDocument:DocumentState={mode:'view',active_group:'',capabilities:{view:true,copy_text:true,assemble:true,annotate:true,modify_text:true},outputs:{},project_path:null};
 let reader: ReturnType<typeof mountViewer> | null = null;
-let readerNavigation=localStorage.getItem('koharu-reader-navigation')!=='false';
+let readerNavigation=localStorage.getItem('koharu-reader-navigation')==='true';
 let focusReading=false;let noticeTimer=0;
 const readerSessions = new Map<string, {position: ViewerPosition; search: ReaderSearchState}>();
 const readerKey = (group = activeGroup) => JSON.stringify([state.activeTab, group]);
@@ -204,7 +207,7 @@ function shell() {
       e.preventDefault();
       void change({ op: e.shiftKey ? "redo" : "undo" });
     }
-    if (!e.isComposing && e.key === "Delete" && selected.size) void change({ op: "delete", ids: [...selected] });
+    if (!e.isComposing && e.key === "Delete" && selected.size && state.document.capabilities.assemble) void change({ op: "delete", ids: [...selected] });
   });
 }
 function compactToolbar() {
@@ -213,11 +216,45 @@ function compactToolbar() {
   const open=take('open-pdf'),save=take('save-pdf');
   const commands=['save-pdf-as','open-pending','open-project','save-project','import','office','merge-inbox','export','help','settings'].map(take);
   const theme=$<HTMLSelectElement>('#theme');
-  toolbar.innerHTML=`<button id="toggle-reader-nav" data-action="reader-nav" aria-controls="reader-navigation" aria-label="${r('navigation')}" title="${r('navigation')}">☰</button><span id="reader-file-name" class="reader-file-name"></span><div id="reader-controls-host"></div><button id="focus-reading" data-action="focus-reading" title="${r('focus')}" aria-label="${r('focus')}">⛶</button><details id="app-menu"><summary aria-label="${r('more')}" title="${r('more')}">⋯</summary><div class="app-menu-body"><label id="document-switch">${r('documents')}<select id="reader-document"></select></label><div id="app-menu-commands"></div><label id="reader-theme-label">${r('theme')}</label></div></details>`;
-  const title=$('#reader-file-name');toolbar.insertBefore(open,title);toolbar.insertBefore(save,title);
+  toolbar.innerHTML=`
+    <div class="reader-file-actions"></div><output id="pdf-save-status" role="status"></output>
+    <span id="reader-file-name" class="reader-file-name"></span>
+    <div class="reader-tools">
+      <button type="button" id="toggle-reader-nav" data-action="reader-nav" aria-controls="reader-navigation" aria-label="${r('navigation')}" title="${r('navigation')}">${toolbarIcon('navigation')}<span>${r('navigation')}</span></button>
+      <div id="reader-controls-host"></div>
+      <div id="reader-pager-host"></div>
+      <button type="button" id="focus-reading" data-action="focus-reading" title="${r('focus')}" aria-label="${r('focus')}">${toolbarIcon('focus')}<span>${r('focus')}</span></button>
+      <details id="app-menu">
+        <summary aria-label="${r('more')}" title="${r('more')}">${toolbarIcon('more')}</summary>
+        <div class="app-menu-body">
+          <label id="document-switch">${r('documents')}<select id="reader-document"></select></label>
+          <div id="app-menu-reader"></div>
+          <div id="app-menu-commands"></div>
+          <label id="reader-theme-label">${r('theme')}</label>
+        </div>
+      </details>
+    </div>`;
   toolbar.prepend(createModeStrip('toolbar'));
-  save.insertAdjacentHTML('afterend','<output id="pdf-save-status" role="status"></output>');
-  toolbar.insertBefore($('#toggle-reader-nav'),title);
+  const fileActions=$('.reader-file-actions'),saveStatus=$('#pdf-save-status');
+  const pageList=$('#toggle-reader-nav'),pager=$('#reader-pager-host'),focus=$('#focus-reading');
+  const controls=$('#reader-controls-host'),menu=$<HTMLDetailsElement>('#app-menu'),overflow=$('#app-menu-reader');
+  fileActions.append(open,save);
+  const narrow=window.matchMedia('(max-width: 899px)');
+  function arrangeControls() {
+    const focused=document.activeElement;
+    if(narrow.matches)overflow.append(fileActions,pageList,pager,focus);
+    else {
+      saveStatus.before(fileActions);
+      controls.before(pageList);
+      controls.after(pager,focus);
+    }
+    if(focused instanceof HTMLElement && [fileActions,pageList,pager,focus].some(el=>el.contains(focused))) {
+      if(narrow.matches&&!menu.open)menu.querySelector('summary')!.focus();
+      else focused.focus({preventScroll:true});
+    }
+  }
+  arrangeControls();
+  narrow.addEventListener('change',arrangeControls);
   $('#app-menu-commands').append(...commands);
   $('#app-menu-commands').insertAdjacentHTML('beforeend',btn('default-viewer',r('defaultViewer')));
   $('#reader-theme-label').append(theme);
@@ -261,27 +298,55 @@ function setFocusReading(enabled:boolean) {
   if(enabled&&(state.document.mode!=='view'||!allPages().length))return;
   const change=()=>{focusReading=enabled;$('.app-shell').setAttribute('data-focus',String(enabled));$<HTMLDetailsElement>('#app-menu').open=false;};
   if(reader)reader.refreshLayout(change);else change();
-  $<HTMLElement>(enabled?'#exit-reading':'#focus-reading').focus();
+  const trigger=$('#focus-reading');
+  const collapsedMenu=trigger.closest('details:not([open])');
+  (enabled?$('#exit-reading'):collapsedMenu?.querySelector('summary')??trigger).focus();
 }
 function selection() {
   $('#pdf-save-status').textContent=state.dirtyGroups.includes(activeGroup)?f('pdfUnsaved'):'';
   document.querySelectorAll<HTMLElement>(".page-card").forEach((el) => {
-    el.classList.toggle("selected", selected.has(el.dataset.id!));
-    el.setAttribute("aria-selected", String(selected.has(el.dataset.id!)));
+    const active=selected.has(el.dataset.id!);
+    el.classList.toggle("selected", active);
+    el.setAttribute("aria-selected", String(active));
+    const trigger=el.nextElementSibling;
+    if(trigger instanceof HTMLButtonElement && trigger.classList.contains('page-menu-trigger'))trigger.tabIndex=active?0:-1;
   });
-  const group=state.project.groups.find(group=>group.id===activeGroup);
-  const selectedHere=group?.pages.filter(page=>selected.has(page.id))??[];
-  const canChangePages=state.document.capabilities.assemble && selected.size>0;
-  const canMove=canChangePages && selectedHere.length>0 && selectedHere.length===selected.size;
   const targets=state.project.groups.flatMap(group=>{
     const pages=group.pages.flatMap((page,index)=>selected.has(page.id)?[index+1]:[]);
     return pages.length?[group.name+' '+pages.join(', ')]:[];
   }).join(' / ');
   $("#edit-toolbar").innerHTML =
-    `${btn("insert-pages",f("insertPages"),"plus",!state.document.capabilities.assemble)}${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<div class="separator"></div>${btn("move-earlier",f("moveEarlier"),undefined,!canMove || selectedHere[0]===group?.pages[0])}${btn("move-later",f("moveLater"),undefined,!canMove || selectedHere[selectedHere.length-1]===group?.pages[group.pages.length-1])}${btn("rotate-left", t("ui011"), "left", !canChangePages)}${btn("rotate-right", t("ui012"), "right", !canChangePages)}${btn("transfer", t("ui013"), "copy", !canChangePages)}${btn("extract", t("ui014"), "split", !canChangePages)}${btn("delete", t("ui015"), "trash", !canChangePages)}<output class="selection-summary" aria-live="polite" title="${esc(targets)}">${f('selectedPages')} (${selected.size})${targets ? ` · ${esc(targets)}` : ''}</output><div class="spacer"></div>${btn("range", t("ui016"))}`;
+    `${btn("insert-pages",f("insertPages"),"plus",!state.document.capabilities.assemble)}${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<output class="selection-summary" aria-live="polite" title="${esc(targets)}">${f('selectedPages')} (${selected.size})${targets ? ` · ${esc(targets)}` : ''}</output><div class="spacer"></div>${btn("range", t("ui016"))}`;
   $("#status").textContent =
     t("ui017", { p0: state.project.groups.length, p1: allPages().length, p2: selected.size, p3: state.dirty ? t("ui018") : "" });
 }
+async function runPageCommand(id:string,card:HTMLElement) {
+  const tab=state.activeTab;
+  await action(id,card);
+  if(card.isConnected || tab!==state.activeTab || state.document.mode!=='edit' || textPage || $<HTMLDialogElement>('#dialog').open)return;
+  const siblings=[...document.querySelectorAll<HTMLElement>('.page-card')].filter(el=>el.dataset.group===card.dataset.group);
+  const next=siblings.find(el=>el.dataset.id===card.dataset.id) ?? siblings[Math.min(Number(card.dataset.index),siblings.length-1)];
+  (next??document.querySelector<HTMLElement>('[data-action="insert-pages"]'))?.focus({preventScroll:true});
+  next?.scrollIntoView({block:'nearest'});
+}
+
+function pageCommands(card:HTMLElement,compact:boolean) {
+  const group=state.project.groups.find(g=>g.id===card.dataset.group)!;
+  const selectedHere=group.pages.filter(p=>selected.has(p.id));
+  const canMove=selectedHere.length>0 && selectedHere.length===selected.size;
+  const command=(id:string,label:string,disabled=false)=>({
+    id,label,disabled,run:()=>void runPageCommand(id,card).catch(error=>toast(String(error),true))
+  });
+  const commands=[
+    command('move-earlier',f('moveEarlier'),!canMove || selectedHere[0]===group.pages[0]),
+    command('move-later',f('moveLater'),!canMove || selectedHere.at(-1)===group.pages.at(-1)),
+  ];
+  if(!compact)commands.push(command('rotate-left',t('ui011')),command('rotate-right',t('ui012')),
+    command('transfer',t('ui013')),command('extract',t('ui014')));
+  commands.push(command('delete',t('ui015')));
+  return commands;
+}
+
 function paper(p: Page, width: number) {
   const rot = p.rotation % 180 !== 0;
   const scale = width / (rot ? p.height : p.width);
@@ -376,6 +441,7 @@ function bindInternalDragging() {
     });
 }
 function render() {
+  closeContextMenu();
   reader?.dispose();reader=null;
   version++;
   const current = version;
@@ -417,6 +483,10 @@ function render() {
       }
       reader = mountViewer($('#main'), {
         pages: group.pages,
+        canCopy: state.document.capabilities.copy_text,
+        editSelection: state.document.capabilities.modify_text
+          ? (index,target)=>void editPageText(group.pages[index],undefined,target)
+          : undefined,
         position: session.position,
         search: session.search,
         revision: JSON.stringify(group.pages.map(p=>[p.id,p.rotation,p.text_edits])),
@@ -424,6 +494,7 @@ function render() {
         pageContent: index => call({op: 'reader_page_content', groupId: group.id, index}),
         searchPages: (query, start, end) => call({op: 'search_document_pages', groupId: group.id, query, start, end}),
         controlsHost: $('#reader-controls-host'),
+        pagerHost: $('#reader-pager-host'),
         navigationVisible: readerNavigation,
         onError: error => toast(String(error), true),
       });
@@ -473,11 +544,38 @@ function render() {
       }
       selection();
     };
+    const menuTrigger=document.createElement('button');
+    menuTrigger.type='button';
+    menuTrigger.className='page-menu-trigger';
+    menuTrigger.tabIndex=selected.has(el.dataset.id!)?0:-1;
+    menuTrigger.textContent='⋯';
+    menuTrigger.ariaLabel=`${el.ariaLabel} · ${f('pageActions')}`;
+    menuTrigger.title=menuTrigger.ariaLabel;
+    menuTrigger.setAttribute('aria-haspopup','menu');
+    menuTrigger.setAttribute('aria-expanded','false');
+    el.setAttribute('aria-keyshortcuts','Shift+F10');
+    el.after(menuTrigger);
+    const showPageMenu=(compact:boolean,focus:boolean,at=menuTrigger.getBoundingClientRect(),returnFocus=el)=>{
+      if(busy || !state.document.capabilities.assemble)return;
+      if(!selected.has(el.dataset.id!))selectCard(el,false,false);
+      activeGroup=el.dataset.group!;
+      openContextMenu({trigger:menuTrigger,returnFocus,label:`${f('selectedPages')} (${selected.size})`,anchor:at,commands:pageCommands(el,compact),compact,focus});
+    };
+    menuTrigger.hidden=!state.document.capabilities.assemble;
+    menuTrigger.onclick=()=>showPageMenu(false,true,menuTrigger.getBoundingClientRect(),menuTrigger);
+    el.oncontextmenu=e=>{
+      if(!state.document.capabilities.assemble)return;
+      e.preventDefault();
+      showPageMenu(false,true,e.button===2?new DOMRect(e.clientX,e.clientY,0,0):undefined);
+    };
     el.addEventListener("click", e => {
-      if (Date.now() - dragFinishedAt >= 300) selectCard(el,e.shiftKey,e.ctrlKey);
+      if(e.detail>1 || Date.now()-dragFinishedAt<300)return;
+      selectCard(el,e.shiftKey,e.ctrlKey);
+      if(selected.has(el.dataset.id!))showPageMenu(true,false);
     });
     el.addEventListener("dblclick", () => void preview(el.dataset.id!));
     el.addEventListener("keydown", e => {
+      if(contextKey(e)){e.preventDefault();showPageMenu(false,true);return;}
       if (e.key === "Enter") void preview(el.dataset.id!);
       if (e.key === ' ') {
         e.preventDefault();
@@ -998,7 +1096,7 @@ async function exportDialog(groups: string[] = []) {
     }
   };
 }
-async function editPageText(page: Page, back?: () => void) {
+async function editPageText(page: Page, back?: () => void, target?:SelectedText) {
   if(textPage || !state.document.capabilities.modify_text)return;
   const origin=state.document.mode;
   const group=state.project.groups.find(g=>g.pages.some(p=>p.id===page.id));
@@ -1032,6 +1130,7 @@ async function editPageText(page: Page, back?: () => void) {
     anchor=page.id;
     if(origin==='edit')render();
     const editor=await openTextEditor({
+      target,
       page,documentName:state.tabs.find(tab=>tab.id===state.activeTab)?.name ?? group.name,pageNumber:index+1,pageCount:group.pages.length,
       canOrganize:state.document.capabilities.assemble || state.document.capabilities.annotate,
       call,change,dialog,notice:toast,
@@ -1473,6 +1572,7 @@ function refreshLanguage() {
   for(const option of theme.options)option.textContent=s(option.value as 'light'|'dark'|'system');
   theme.value=preferences.theme;$('.app-shell').setAttribute('data-theme',preferences.theme);
   for(const [selector,key] of [['#toggle-reader-nav','navigation'],['#focus-reading','focus'],['#app-menu summary','more']] as const){$(selector).setAttribute('aria-label',r(key));$(selector).setAttribute('title',r(key));}
+  $('#toggle-reader-nav span').textContent=r('navigation');$('#focus-reading span').textContent=r('focus');
   $('#document-switch').firstChild!.textContent=r('documents');$('#reader-theme-label').firstChild!.textContent=r('theme');
   $('#exit-reading').textContent=r('exit');document.querySelectorAll<HTMLElement>('[data-action="default-viewer"] span').forEach(el=>el.textContent=r('defaultViewer'));
   render();toast(preferences.autosave?s('settingsSaved'):s('disabled'));

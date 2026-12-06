@@ -1,6 +1,8 @@
 import {mountPageContent,type ReaderPageContent} from './viewer-content';
+import {bindReaderSelection,type SelectedText} from './reader-selection';
 import {f} from './feature-text';
 import {r,searchLabel} from './reader-labels';
+import {toolbarIcon} from './toolbar-icons';
 import {fitScale,pageDimensions,currentPageIndex,wheelZoom,zoomScrollOffset,resolveAnchorIndex,type ViewerPosition} from './document';
 
 type Page={id:string;width:number;height:number;rotation:number};
@@ -11,7 +13,7 @@ export type ReaderSearchState = {
   result?: {query: string; matches: TextMatch[]; active: number; truncated: boolean};
 };
 type SearchBatch = {matches: TextMatch[]; nextPage: number | null};
-type Context={pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;search:ReaderSearchState;revision:string;pageContent:(index:number)=>Promise<ReaderPageContent>;searchPages:(query:string,start:number,end:number)=>Promise<SearchBatch>;onError:(error:unknown)=>void};
+type Context={pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;pagerHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;search:ReaderSearchState;revision:string;pageContent:(index:number)=>Promise<ReaderPageContent>;searchPages:(query:string,start:number,end:number)=>Promise<SearchBatch>;onError:(error:unknown)=>void;canCopy:boolean;editSelection?:(index:number,target:SelectedText)=>void};
 
 export function mountViewer(host:HTMLElement,c:Context) {
   let live=true,running=false,generation=0,refreshTimer=0,scrollFrame=0;
@@ -20,28 +22,55 @@ export function mountViewer(host:HTMLElement,c:Context) {
   position.page=Math.min(Math.max(0,position.page),c.pages.length-1);
   host.innerHTML=`<section class="pdf-viewer"><div class="reader-layout"><nav id="reader-navigation" class="reader-thumbnails" aria-label="${r('page')}">${c.pages.map((_,i)=>`<button data-reader-go="${i}" aria-label="${r('page')} ${i+1}">${i+1}</button>`).join('')}</nav><div class="reader-scroll" tabindex="0" aria-label="PDF"></div></div></section>`;
   const controls=c.controlsHost;
-  controls.innerHTML=`<div class="reader-controls"><button id="reader-prev" aria-label="${f('previous')}">‹</button><label><span class="reader-page-label">${r('page')}</span><input id="reader-page" type="number" min="1" max="${c.pages.length}" value="${position.page+1}" aria-label="${r('page')}"><span>/ ${c.pages.length}</span></label><button id="reader-next" aria-label="${f('next')}">›</button><span class="separator"></span><button id="reader-minus" aria-label="${r('zoomOut')}">−</button><label><input id="reader-zoom" type="number" min="10" max="500" step="10" aria-label="${r('zoom')}"><span>%</span></label><button id="reader-plus" aria-label="${r('zoomIn')}">+</button><select id="reader-fit" aria-label="${r('zoom')}"><option value="width">${f('fitWidth')}</option><option value="page">${f('fitPage')}</option><option value="custom">%</option></select></div>`;
+  controls.innerHTML=`
+    <div class="reader-controls">
+      <button type="button" id="reader-search-toggle" title="${searchLabel('find')} (Ctrl+F)"
+        aria-keyshortcuts="Control+F" aria-controls="reader-search" aria-expanded="${c.search.open}">${toolbarIcon('search')}<span>${searchLabel('submit')}</span></button>
+      <button type="button" id="reader-zoom-toggle" popovertarget="reader-zoom-panel" aria-label="${r('zoom')}" title="${r('zoom')}">
+        ${toolbarIcon('zoom')}<span id="reader-zoom-value" aria-hidden="true"></span></button>
+      <div id="reader-zoom-panel" popover="auto" role="group" aria-label="${r('zoom')}">
+        <div class="reader-zoom-steps">
+          <button type="button" id="reader-minus" aria-label="${r('zoomOut')}" title="${r('zoomOut')}">−</button>
+          <label><input id="reader-zoom" type="number" min="10" max="500" step="10" aria-label="${r('zoom')}" autofocus><span>%</span></label>
+          <button type="button" id="reader-plus" aria-label="${r('zoomIn')}" title="${r('zoomIn')}">+</button>
+        </div>
+        <select id="reader-fit" aria-label="${r('fit')}"><option value="width">${f('fitWidth')}</option><option value="page">${f('fitPage')}</option><option value="custom">%</option></select>
+      </div>
+    </div>`;
+  const pager=c.pagerHost;
+  pager.innerHTML=`<div class="reader-pager" role="group" aria-label="${r('page')}">
+    <button type="button" id="reader-prev" aria-label="${f('previous')}" title="${f('previous')}">${toolbarIcon('previous')}</button>
+    <label><span class="pager-label">${r('page')}</span><input id="reader-page" type="number" min="1" max="${c.pages.length}" value="${position.page+1}" aria-label="${r('page')}"><span>/ ${c.pages.length}</span></label>
+    <button type="button" id="reader-next" aria-label="${f('next')}" title="${f('next')}">${toolbarIcon('next')}</button>
+  </div>`;
   const scroll=host.querySelector<HTMLElement>('.reader-scroll')!;
   const navigation=host.querySelector<HTMLElement>('.reader-thumbnails')!;
   navigation.hidden=!c.navigationVisible;
-  const pageInput=controls.querySelector<HTMLInputElement>('#reader-page')!;
+  const pageInput=pager.querySelector<HTMLInputElement>('#reader-page')!;
   const zoomInput=controls.querySelector<HTMLInputElement>('#reader-zoom')!;
   const fit=controls.querySelector<HTMLSelectElement>('#reader-fit')!;
+  const zoomButton=controls.querySelector<HTMLButtonElement>('#reader-zoom-toggle')!;
+  const zoomPanel=controls.querySelector<HTMLElement>('#reader-zoom-panel')!;
+  const zoomValue=controls.querySelector<HTMLElement>('#reader-zoom-value')!;
+  zoomPanel.addEventListener('beforetoggle',event=>{
+    if((event as ToggleEvent).newState!=='open')return;
+    const rect=zoomButton.getBoundingClientRect();
+    zoomPanel.style.setProperty('--zoom-button-right',rect.right+'px');
+    zoomPanel.style.setProperty('--zoom-button-bottom',rect.bottom+'px');
+  });
+  zoomPanel.addEventListener('keydown',event=>{
+    if(event.key!=='Escape'||event.isComposing)return;
+    event.preventDefault();
+    event.stopPropagation();
+    zoomPanel.hidePopover();
+    zoomButton.focus({preventScroll:true});
+  });
   scroll.innerHTML=c.pages.map((_,i)=>`<figure class="reader-paper" data-reader-page="${i}"><figcaption>${r('page')} ${i+1}</figcaption></figure>`).join('');
   const figures=[...scroll.querySelectorAll<HTMLElement>('.reader-paper')];
   const navButtons=[...navigation.querySelectorAll<HTMLButtonElement>('[data-reader-go]')];
   let navPage=-1;
   const pageIndices = new Map(c.pages.map((page, index) => [page.id, index]));
-  const searchButton = document.createElement('button');
-  searchButton.type = 'button';
-  searchButton.id = 'reader-search-toggle';
-  searchButton.ariaLabel = searchLabel('find');
-  searchButton.title = `${searchLabel('find')} (Ctrl+F)`;
-  searchButton.setAttribute('aria-keyshortcuts', 'Control+F');
-  searchButton.setAttribute('aria-expanded', 'false');
-  searchButton.setAttribute('aria-controls', 'reader-search');
-  searchButton.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>';
-  controls.querySelector('.reader-controls')!.append(searchButton);
+  const searchButton = controls.querySelector<HTMLButtonElement>('#reader-search-toggle')!;
   const searchBar = document.createElement('div');
   searchBar.id = 'reader-search';
   searchBar.setAttribute('role', 'search');
@@ -60,7 +89,6 @@ export function mountViewer(host:HTMLElement,c:Context) {
   const previousMatch = searchBar.querySelector<HTMLButtonElement>('.search-prev')!;
   const nextMatch = searchBar.querySelector<HTMLButtonElement>('.search-next')!;
   searchInput.value = c.search.query;
-  searchButton.setAttribute('aria-expanded', String(c.search.open));
   let searchGeneration = 0;
   let runningQuery = '';
   let completedQuery = '';
@@ -105,6 +133,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
       position.zoom=figures[position.page].clientWidth/d.width;
       zoomInput.value=String(Math.round(position.zoom*100));
     }
+    zoomValue.textContent=zoomInput.value+'%';
     remembered=capture();
     position.anchor={index:remembered.index,pageId:c.pages[remembered.index].id,fx:remembered.fx,fy:remembered.fy};
   }
@@ -298,7 +327,13 @@ export function mountViewer(host:HTMLElement,c:Context) {
       if (ticket === searchGeneration) runningQuery = '';
     }
   }
-  searchButton.onclick = showSearch;
+  searchButton.onclick = () => {
+    if(searchBar.hidden)showSearch();
+    else {
+      closeSearch();
+      searchButton.focus({preventScroll:true});
+    }
+  };
   searchInput.oninput = () => {
     c.search.query=searchInput.value;
     c.search.result=undefined;
@@ -313,8 +348,8 @@ export function mountViewer(host:HTMLElement,c:Context) {
   searchBar.querySelector<HTMLButtonElement>('.search-close')!.onclick = closeSearch;
   previousMatch.onclick = () => moveMatch(-1);
   nextMatch.onclick = () => moveMatch(1);
-  controls.querySelector('#reader-prev')!.addEventListener('click',()=>go(position.page-1));
-  controls.querySelector('#reader-next')!.addEventListener('click',()=>go(position.page+1));
+  pager.querySelector('#reader-prev')!.addEventListener('click',()=>go(position.page-1));
+  pager.querySelector('#reader-next')!.addEventListener('click',()=>go(position.page+1));
   pageInput.onchange=()=>go(Number(pageInput.value)-1);
   navigation.querySelectorAll<HTMLElement>('[data-reader-go]').forEach(button=>button.onclick=()=>go(Number(button.dataset.readerGo)));
   zoomInput.onchange=()=>changeZoom(Number(zoomInput.value)/100||1);
@@ -323,17 +358,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
   fit.onchange=()=>{const anchor=capture();position.fit=fit.value as ViewerPosition['fit'];layout(anchor);};
   const wheel=(event:WheelEvent)=>{if(!event.ctrlKey)return;event.preventDefault();const anchor=capture(event.clientX,event.clientY),page=c.pages[anchor.index],dimensions=pageDimensions(page.width,page.height,page.rotation);const actualScale=figures[anchor.index].clientWidth/dimensions.width;changeZoom(wheelZoom(actualScale,event.deltaY,event.deltaMode),event.clientX,event.clientY);};
   scroll.addEventListener('wheel',wheel,{passive:false});
-  scroll.addEventListener('copy', event=>{
-    const selection=window.getSelection();
-    if(!selection || selection.isCollapsed || !event.clipboardData)return;
-    const range=selection.getRangeAt(0);
-    const fragment=range.cloneContents();
-    fragment.querySelectorAll('figcaption,button').forEach(node=>node.remove());
-    const text=fragment.textContent;
-    if(!text)return;
-    event.clipboardData.setData('text/plain',text);
-    event.preventDefault();
-  });
+  const unbindSelection=bindReaderSelection(scroll,c.canCopy,c.editSelection,c.onError);
   scroll.onscroll=()=>{if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;if(live){updatePosition();if(!refreshTimer)enqueueVisible();}});};
   scroll.onkeydown=event=>{
     if(event.key==='PageDown'||event.key==='PageUp'){
@@ -369,6 +394,6 @@ export function mountViewer(host:HTMLElement,c:Context) {
     },
     refreshLayout(change?:()=>void){const anchor=capture();change?.();layout(anchor);},
     setNavigationVisible(visible:boolean){const anchor=capture();navigation.hidden=!visible;layout(anchor);},
-    dispose(){if(!live)return;updatePosition();live=false;generation++;pending.clear();clearTimeout(refreshTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();scroll.removeEventListener('wheel',wheel);scroll.onscroll=null;scroll.onkeydown=null;controls.replaceChildren();}
+    dispose(){if(!live)return;updatePosition();live=false;generation++;pending.clear();clearTimeout(refreshTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();unbindSelection();scroll.removeEventListener('wheel',wheel);scroll.onscroll=null;scroll.onkeydown=null;controls.replaceChildren();pager.replaceChildren();}
   };
 }

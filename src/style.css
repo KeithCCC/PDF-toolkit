@@ -844,19 +844,50 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .app-shell {grid-template-rows:auto minmax(0,1fr) auto}
 .menubar {display:none}
 .primary-toolbar {min-height:48px;height:48px;padding:6px 8px;gap:6px;flex-wrap:nowrap}
-.primary-toolbar>button {padding:6px 9px;height:32px;flex-shrink:0}
+.reader-file-actions,.reader-tools,.reader-pager,.reader-zoom-steps {display:flex;align-items:center;gap:4px}
+.reader-file-actions {flex:none}
+.reader-tools {margin-inline-start:auto;min-width:0}
+.reader-tools>button span,.reader-tools>#reader-pager-host .pager-label {display:none}
+.reader-tools>button,.reader-file-actions>button {height:32px;padding:4px 7px;flex:none}
+.reader-tools>button,.reader-controls>button,.reader-pager>button,.reader-file-actions>button {border-color:transparent;background:transparent}
+.reader-tools>button[aria-expanded="true"],#reader-search-toggle[aria-expanded="true"] {color:var(--accent);background:var(--active-bg)}
+.reader-pager {padding-inline:4px;border-inline:1px solid var(--border);font-variant-numeric:tabular-nums}
+.reader-pager label {display:flex;align-items:center;gap:3px;white-space:nowrap}
+.reader-pager input {height:29px;width:48px;padding:4px}
+.reader-pager button {height:30px;min-width:28px;padding:4px}
+.reader-tools svg {flex:none;width:17px;height:17px}
+.reader-pager svg {width:14px;height:14px}
 .reader-file-name {flex:1;min-width:36px;max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
 #reader-controls-host {flex-shrink:0}
-#reader-controls-host:empty {display:none}
+#reader-controls-host:empty,#reader-pager-host:empty,#app-menu-reader:empty {display:none}
 #reader-controls-host .reader-controls {padding:0;border:0;gap:5px;flex-wrap:nowrap;background:transparent}
 #reader-controls-host button {height:30px;min-width:28px;padding:4px 7px}
 #reader-controls-host input {height:29px;width:48px;padding:4px}
-#reader-controls-host #reader-zoom {width:52px}
+#reader-controls-host #reader-zoom {width:64px}
 #reader-controls-host select {height:30px;padding:3px;max-width:140px}
 #reader-controls-host label {gap:3px}
 #reader-controls-host .separator {margin:0 3px;height:20px}
+#reader-zoom-value {font-variant-numeric:tabular-nums}
+#reader-zoom-panel {
+  position:fixed;inset:auto;margin:0;width:174px;max-width:calc(100vw - 16px);
+  left:clamp(8px,calc(var(--zoom-button-right) - 174px),calc(100vw - 182px));
+  top:calc(var(--zoom-button-bottom) + 5px);
+  padding:10px;border:1px solid var(--strong-border);border-radius:7px;
+  background:var(--bar-bg);color:var(--text);box-shadow:0 4px 14px #0002;
+}
+@supports (top:anchor(bottom)) {
+  #reader-zoom-toggle {anchor-name:--reader-zoom}
+  #reader-zoom-panel {
+    position-anchor:--reader-zoom;
+    left:clamp(8px,calc(anchor(right,var(--zoom-button-right)) - 174px),calc(100vw - 182px));
+    top:calc(anchor(bottom,var(--zoom-button-bottom)) + 5px)
+  }
+}
+.reader-zoom-steps {justify-content:space-between}
+#reader-controls-host #reader-fit {width:100%;max-width:none;margin-top:8px}
 #app-menu {position:relative;flex-shrink:0}
-#app-menu summary {list-style:none;cursor:pointer;height:32px;width:34px;display:flex;align-items:center;justify-content:center;border:1px solid var(--strong-border);border-radius:6px;font-size:22px;line-height:1}
+#app-menu summary {list-style:none;cursor:pointer;height:32px;width:32px;display:flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:6px}
+#app-menu summary:hover,#app-menu[open] summary {background:var(--active-bg)}
 #app-menu summary::-webkit-details-marker {display:none}
 #app-menu summary:focus-visible {outline:2px solid var(--focus-ring);outline-offset:2px}
 .app-menu-body {position:absolute;right:0;top:38px;z-index:30;width:285px;padding:10px;background:var(--bar-bg);border:1px solid var(--strong-border);border-radius:8px;box-shadow:0 8px 30px #0004;max-height:calc(100vh - 65px);overflow:auto}
@@ -865,6 +896,14 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 #app-menu-commands>button:hover {background:var(--active-bg)}
 .app-menu-body label {display:flex;align-items:center;gap:8px;padding:8px 2px;font-weight:400}
 .app-menu-body select {min-width:0;max-width:200px;flex:1}
+#app-menu-reader {padding-bottom:6px;margin-bottom:4px;border-bottom:1px solid var(--border)}
+#app-menu-reader .reader-file-actions {display:grid;grid-template-columns:1fr 1fr;gap:3px}
+#app-menu-reader button {justify-content:flex-start;min-height:32px;padding:5px 8px;border-color:transparent;background:transparent}
+#app-menu-reader button:hover:enabled {background:var(--active-bg)}
+#app-menu-reader>button {width:100%}
+#app-menu-reader .reader-file-actions span {display:inline}
+#app-menu-reader .reader-pager {justify-content:space-between;padding:2px 0;border:0}
+#app-menu-reader .reader-pager label {padding:0;gap:5px}
 #document-switch[hidden] {display:none}
 .app-shell[data-mode="view"] {grid-template-rows:auto minmax(0,1fr)}
 .app-shell[data-mode="view"] .workspace {grid-template-columns:minmax(0,1fr)}
@@ -888,15 +927,18 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .app-shell[data-focus="true"] {grid-template-rows:minmax(0,1fr)}
 .app-shell[data-focus="true"] header,.app-shell[data-focus="true"] .reader-thumbnails {display:none}
 .app-shell[data-focus="true"] #exit-reading {display:inline-flex}
-@media(max-width:1200px) {.reader-file-name {max-width:120px}.reader-page-label {display:none}.primary-toolbar>[data-action="open-pdf"] span,.primary-toolbar>[data-action="save-pdf"] span {display:none}}
-@media (min-width:901px) and (max-width:1100px) {
-  .reader-file-name {display:none}
-  .primary-toolbar .mode-switch button,.text-mode-toolbar .mode-switch button {padding-inline:4px}
-  .primary-toolbar>button {padding-inline:5px}
-  #reader-controls-host button {padding-inline:4px}
-  .primary-toolbar {gap:3px}
+@media(max-width:1200px) {
+  .reader-file-name {max-width:120px}
+  .reader-file-actions button span {display:none}
 }
-@media(max-width:950px) {.reader-file-name {max-width:80px}#reader-controls-host .reader-controls {gap:3px}}
+@media(max-width:1000px) {
+  .reader-file-name {display:none}
+  .reader-tools,#reader-controls-host .reader-controls {gap:2px}
+}
+@media (min-width:900px) and (max-width:1000px) {
+  #reader-zoom-value {display:none}
+  .reader-file-actions>button,.reader-tools>button {padding-inline:5px}
+}
 
 /* Independent file tabs stay compact and scroll horizontally rather than wrap. */
 .file-tabs {display:flex;gap:3px;height:31px;padding:3px 7px 0;overflow-x:auto;overflow-y:hidden;background:var(--pane-bg);scrollbar-width:thin}
@@ -909,16 +951,17 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .app-shell[data-focus="true"] .file-tabs {display:none}
 
 .mode-strip {display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;flex:none}
-.mode-guide-trigger {display:inline-flex;align-items:center;gap:4px;white-space:nowrap;padding:4px 2px;min-height:30px;background:transparent;border:1px solid transparent;font-size:12px;font-weight:600;color:var(--text)}
+.mode-guide-trigger {display:inline-flex;align-items:center;white-space:nowrap;padding:4px;min-height:30px;background:transparent;border:1px solid transparent;font-size:12px;font-weight:600;color:var(--text)}
 .mode-guide-trigger span {display:inline-grid;place-items:center;width:15px;height:15px;border:1px solid currentColor;border-radius:50%;color:var(--muted);font-size:11px;line-height:1}
 .mode-switch {
   display:inline-flex;align-items:stretch;gap:2px;padding:2px;min-width:0;border-radius:6px;
-  border:1px solid color-mix(in srgb,var(--accent) 75%,var(--bar-bg));
-  background:color-mix(in srgb,var(--accent) 22%,var(--bar-bg));
+  border:1px solid color-mix(in srgb,var(--accent) 25%,var(--border));
+  background:color-mix(in srgb,var(--accent) 10%,var(--bar-bg));
 }
-.mode-switch button {white-space:nowrap;border:1px solid transparent;border-radius:4px;background:transparent;padding:4px 7px;font-size:13px;min-height:30px;font-weight:500}
-.mode-switch button[aria-pressed="false"]:hover:not(:disabled) {background:color-mix(in srgb,var(--accent) 38%,var(--bar-bg))}
-.mode-switch button[aria-pressed="true"] {background:var(--accent);color:var(--bar-bg);box-shadow:inset 0 -3px currentColor}
+.mode-switch button {white-space:nowrap;gap:5px;border:1px solid transparent;border-radius:4px;background:transparent;padding:4px 7px;font-size:13px;min-height:30px;font-weight:500}
+.mode-switch svg {width:16px;height:16px}
+.mode-switch button[aria-pressed="false"]:hover:not(:disabled) {background:var(--active-bg)}
+.mode-switch button[aria-pressed="true"] {background:color-mix(in srgb,var(--accent) 20%,var(--bar-bg));color:color-mix(in srgb,var(--accent) 65%,var(--text));box-shadow:inset 0 -2px currentColor;font-weight:600}
 @media (forced-colors:active) {
   .mode-switch {border-color:ButtonText}
   .mode-switch button[aria-pressed="true"] {forced-color-adjust:none;background:Highlight;color:HighlightText;border-bottom:3px solid HighlightText}
@@ -940,12 +983,27 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .text-workspace .text-draft-actions {margin:0;padding-inline:12px;border-top:1px solid var(--border)}
 @media (max-width:460px) {
   .mode-strip {gap:3px}
-  .mode-switch button {padding-inline:4px;white-space:normal;line-height:1.2}
+  .mode-switch button {gap:3px;padding-inline:4px;white-space:normal;line-height:1.2}
+  .mode-switch svg {width:14px;height:14px}
+  #reader-zoom-value {display:none}
+  .reader-tools>button,#reader-controls-host button {padding-inline:4px}
+  .reader-pager {gap:1px;padding-inline:2px}
 }
 @media (max-width:650px) {.text-workspace .text-editor-layout {grid-template-columns:minmax(0,1fr) minmax(145px,35%);gap:6px}}
 #pdf-save-status { flex: none; color: var(--text); font-weight: 600; font-size: 12px; }
 #pdf-save-status:empty { display:none; }
 .selection-summary { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-menu-trigger {position:absolute;top:5px;right:5px;min-width:32px;height:30px;padding:0 7px;z-index:2;background:var(--bar-bg);border:1px solid var(--strong-border);border-radius:5px;box-shadow:0 1px 3px #0002;color:var(--text);font-size:18px;opacity:0;pointer-events:none}
+.page-menu-trigger[hidden] {display:none}
+.page-unit:hover .page-menu-trigger,.page-unit:focus-within .page-menu-trigger,.page-card.selected + .page-menu-trigger {opacity:1;pointer-events:auto}
+@media (hover:none) {.page-menu-trigger {opacity:1;pointer-events:auto}}
+.target-menu {position:fixed;z-index:40;display:flex;flex-direction:column;gap:2px;padding:4px;background:var(--bar-bg);color:var(--text);border:1px solid var(--strong-border);border-radius:7px;box-shadow:0 4px 14px #0003;min-width:142px;max-width:calc(100vw - 12px);max-height:calc(100vh - 12px);overflow:auto}
+.target-menu.compact {flex-direction:row;flex-wrap:wrap;min-width:0}
+.target-menu-caption {padding:3px 9px 5px;color:var(--muted);font-size:12px}
+.target-menu button {min-height:30px;justify-content:flex-start;padding:4px 9px;border:1px solid transparent;border-radius:4px;background:transparent;white-space:nowrap}
+.target-menu button:enabled:hover,.target-menu button:focus-visible {background:var(--active-bg);color:var(--text)}
+.target-menu:not(.compact) button[data-command="delete"] {border-top:1px solid var(--border);border-radius:0}
+.target-menu button[data-command="delete"]:enabled {color:light-dark(#95382f,#ffa79f)}
 .reader-paper { container-type: size; min-width: 0; }
 .reader-paper figcaption { user-select: none; pointer-events: none; }
 .reader-page-content { position: absolute; z-index: 2; inset: 0; color: transparent; pointer-events: none; white-space: pre-wrap; }
@@ -957,5 +1015,21 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 
 @media (max-width: 900px) {
   .primary-toolbar { height: auto; min-height: 48px; flex-wrap: wrap; }
-  #reader-controls-host { order: 1; flex: 1 1 100%; }
+  .reader-tools {flex-wrap:wrap;justify-content:flex-end}
+}
+@media (max-width: 899px) {
+  .primary-toolbar {gap:4px}
+  #pdf-save-status {order:1;flex-basis:100%}
+}
+@media (max-width: 560px) {
+  :lang(en) .mode-switch svg {display:none}
+  #reader-zoom-value {display:none}
+}
+@media (max-width: 460px) {
+  .primary-toolbar {column-gap:2px}
+  .primary-toolbar .mode-guide-trigger {padding-inline:2px}
+  :lang(en) .mode-switch button {font-size:12px;padding-inline:2px}
+}
+@media (max-width: 380px) {
+  .mode-switch svg {display:none}
 }

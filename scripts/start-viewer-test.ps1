@@ -9,6 +9,13 @@ if($ResetSyntheticSession){
  Get-Process -Name pdf-toolkit -ErrorAction SilentlyContinue|Where-Object Path -EQ $exe|Stop-Process
  $recovery=Join-Path $env:LOCALAPPDATA 'KoharuPDF.ViewerVerification/recovery.pdftk'
  if(Test-Path -LiteralPath $recovery){Remove-Item -LiteralPath $recovery}
+ $tabs=Join-Path $env:LOCALAPPDATA 'KoharuPDF.ViewerVerification/recovery-tabs'
+ if(Test-Path -LiteralPath $tabs){
+  Get-ChildItem -LiteralPath $tabs -Filter '*.pdftk' -File | Where-Object {
+   $tabId=[guid]::Empty
+   [guid]::TryParse($_.BaseName,[ref]$tabId)
+  } | ForEach-Object {Remove-Item -LiteralPath $_.FullName}
+ }
 }
 if($Build){
  $oldChannel=$env:PDFTK_CHANNEL;$oldTarget=$env:CARGO_TARGET_DIR

@@ -2,7 +2,7 @@ import {f} from './feature-text';
 
 type Rect = [number, number, number, number];
 export type ReaderPageContent = {
-  glyphs: {text: string; rect: Rect | null; angle: number}[];
+  glyphs: {text: string; rect: Rect | null; angle: number; source?: string}[];
   links: {rect: Rect; pageId: string; x: number; y: number}[];
 };
 
@@ -26,6 +26,7 @@ export function mountPageContent(
     }
     const span=document.createElement('span');
     span.className='reader-glyph';
+    if(glyph.source)span.dataset.textSource=glyph.source;
     position(span,glyph.rect);
     // Keep the text's inline direction aligned with rotated PDF content.
     const angle=((glyph.angle%360)+360)%360;
