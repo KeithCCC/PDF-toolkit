@@ -12,7 +12,7 @@ const card = id => `.page-card[data-id="${id}"]`;
 const pages = selector => `Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => el.dataset.id)`;
 const menu = '[role="menu"]';
 
-async function click(selector, button = 'left', modifiers = 0) {
+async function click(selector, button = 'left', modifiers = 0, count = 1) {
   await waitFor(`${element(selector)}?.getBoundingClientRect().width > 0`);
   const point = await evaluate(`(async () => {
     const el = ${element(selector)};
@@ -23,8 +23,10 @@ async function click(selector, button = 'left', modifiers = 0) {
     if (!el.contains(document.elementFromPoint(x, y))) throw Error('Control obscured: ' + el.outerHTML.slice(0, 180));
     return {x, y};
   })()`);
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await send('Input.dispatchMouseEvent', {type, button, modifiers, clickCount:1, ...point});
+  for (let clickCount = 1; clickCount <= count; clickCount++) {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', {type, button, modifiers, clickCount, ...point});
+    }
   }
 }
 
@@ -45,6 +47,10 @@ async function nativeState() {
 
 const waitForOrder = ids => waitFor(`JSON.stringify(${pages('.page-card')}) === ${JSON.stringify(JSON.stringify(ids))}`);
 const escape = () => key('Escape', 'Escape', 27);
+const waitForReading = page => waitFor(`document.querySelector('.app-shell').dataset.workspace === 'view'
+  && document.querySelector('[data-workspace-mode="reading"]').getAttribute('aria-pressed') === 'true'
+  && document.querySelector('#reader-page')?.value === '${page}' && !document.querySelector('#dialog').open
+  && document.activeElement.matches('.reader-scroll')`);
 
 async function checkTextTarget(pageId) {
   const search = '#reader-search-toggle';
@@ -119,9 +125,15 @@ async function checkPageTargets(original) {
   await key('Enter', 'Enter', 13);
   await waitForOrder([b, c, a, d]);
 
+  await click(card(a), 'left', 0, 2);
+  await waitForReading(3); // Originally page 1, now the third page after the move.
+  await click('[data-action="organize-pages"]');
+  await waitForOrder([b, c, a, d]);
   await click(card(d), 'right');
   await waitFor(`${element('[data-command="rotate-right"]')}`);
   assert.deepEqual(await evaluate(pages('.page-card.selected')), [d], 'Right-click targets the clicked page');
+  await click('[data-command="page-comments"]');
+  await waitFor("document.querySelector('#dialog[open] #comment-form')");
   await escape();
   await click(card(b));
   await escape();
@@ -139,8 +151,17 @@ async function checkPageTargets(original) {
   await waitForOrder(original);
   await click(card(c));
   await escape();
-  await click('[data-action="view-mode"]');
-  await waitFor("document.querySelector('#reader-page')?.value === '3' && document.querySelectorAll('.reader-paper').length === 4");
+  await key('ArrowRight', 'ArrowRight', 39, 2);
+  assert.deepEqual(await evaluate(pages('.page-card.selected')), [c]);
+  assert.equal(await evaluate('document.activeElement.dataset.id'), d);
+  await key('Enter', 'Enter', 13);
+  await waitForReading(4);
+  await evaluate("const zoom=document.querySelector('#reader-zoom');zoom.value='10';zoom.dispatchEvent(new Event('change'))");
+  await click('[data-action="organize-pages"]');
+  await waitForOrder(original);
+  await click(card(d), 'left', 0, 2);
+  await waitForReading(4);
+  assert.equal(await evaluate("document.querySelector('#reader-zoom').value"), '10');
 }
 
 try {
@@ -160,7 +181,7 @@ try {
   assert.deepEqual(final.project, initial.project);
   assert.equal(final.document.mode, 'view');
   assert.deepEqual(readFileSync(fixture), originalBytes);
-  console.log('Verified repeated-word editing on rotated page 3, organizer menu targeting, two-page move and delete, and restoration via undo.');
+  console.log('Verified repeated-word editing, page comments, move/delete/undo, double-click on a reordered page and Enter on a focused page.');
 } finally {
   close();
 }

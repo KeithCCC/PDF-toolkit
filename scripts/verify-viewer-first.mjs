@@ -279,7 +279,8 @@ try{
   assert.equal(await evaluate("document.querySelector('#text-content').value"),'IME 日本語');
   await evaluate("viewerTest.delayCommit=false;viewerTest.finishCommit()");
   await wait("!document.querySelector('#dialog').open && document.querySelector('.page-card.selected') && document.querySelector('#pdf-save-status').textContent.length");
-  await evaluate("document.querySelector('.page-card.selected').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
+  await click('.page-card.selected + .page-menu-trigger');
+  await click('[data-command=page-comments]');
   await wait("document.querySelector('.preview-paper img').src.includes('red')");
   await click('[data-action=preview-edit-text]');
   await wait("document.querySelector('#text-discard-input')");
@@ -333,6 +334,15 @@ try{
   await key('Delete','Delete',46);
   await wait("viewerTest.deleted?.length===3");
   assert.deepEqual(await evaluate('viewerTest.deleted'),['p1','p2','p4']);
+  await evaluate("document.querySelector('.page-card[data-id=extra-p1]').focus()");
+  await key('Enter','Enter',13);
+  await wait("document.querySelector('#reader-document').value==='g2' && document.querySelector('#reader-page')?.value==='2' && document.activeElement.matches('.reader-scroll')");
+  await evaluate("const zoom=document.querySelector('#reader-zoom');zoom.value='10';zoom.dispatchEvent(new Event('change'))");
+  await click(modeButton);
+  await wait(`${mode}==='edit'`);
+  await evaluate("document.querySelector('.page-card[data-id=extra-p2]').focus()");
+  await key('Enter','Enter',13);
+  await wait("document.querySelector('#reader-page')?.value==='3' && document.querySelector('#reader-zoom').value==='10'");
   await send('Page.removeScriptToEvaluateOnNewDocument',injected);
   await send('Page.addScriptToEvaluateOnNewDocument',{source:`(${mock})(${JSON.stringify(locale)},false)`});
   await send('Page.reload',{ignoreCache:true});

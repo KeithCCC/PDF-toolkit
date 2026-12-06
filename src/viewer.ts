@@ -98,6 +98,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
   let highlights: HTMLElement[] = [];
   let lastViewport={width:0,height:0};
   let remembered:Anchor|undefined;
+  let pageJumpScrollTop:number|undefined;
 
   function capture(x?:number,y?:number):Anchor {
     const viewport=scroll.getBoundingClientRect();
@@ -115,7 +116,10 @@ export function mountViewer(host:HTMLElement,c:Context) {
   }
   function updatePosition() {
     const viewport=scroll.getBoundingClientRect();
-    position.page=currentPageIndex(figures.map(p=>p.getBoundingClientRect()),viewport);
+    if(scroll.scrollTop!==pageJumpScrollTop){
+      pageJumpScrollTop=undefined;
+      position.page=currentPageIndex(figures.map(p=>p.getBoundingClientRect()),viewport);
+    }
     pageInput.value=String(position.page+1);
     if(navPage !== position.page) {
       navButtons[navPage]?.removeAttribute('aria-current');
@@ -190,6 +194,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
   }
   function layout(anchor?:Anchor) {
     if(!live)return;
+    pageJumpScrollTop=undefined;
     lastViewport={width:scroll.clientWidth,height:scroll.clientHeight};
     const available={width:Math.max(100,scroll.clientWidth-16),height:Math.max(100,scroll.clientHeight)};
     for(const [index,figure] of figures.entries()) {
@@ -208,7 +213,13 @@ export function mountViewer(host:HTMLElement,c:Context) {
   }
   function go(index:number) {
     index=Math.max(0,Math.min(c.pages.length-1,Math.trunc(index)||0));
-    position.page=index;scroll.scrollTop=figures[index].offsetTop;updatePosition();enqueueVisible();
+    scroll.scrollTop=figures[index].offsetTop;
+    // At low zoom several pages can fit even when scrolled to the end. Keep
+    // the requested page current until the viewport moves.
+    position.page=index;
+    pageJumpScrollTop=scroll.scrollTop;
+    updatePosition();
+    enqueueVisible();
   }
   function showSearch() {
     c.search.open = true;

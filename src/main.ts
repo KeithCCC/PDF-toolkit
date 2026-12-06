@@ -337,13 +337,16 @@ function pageCommands(card:HTMLElement,compact:boolean) {
   const command=(id:string,label:string,disabled=false)=>({
     id,label,disabled,run:()=>void runPageCommand(id,card).catch(error=>toast(String(error),true))
   });
+  const {assemble,annotate}=state.document.capabilities;
+  const comments=!compact && annotate ? [command('page-comments',f('pageComments'),selected.size!==1)] : [];
+  if(!assemble)return comments;
   const commands=[
     command('move-earlier',f('moveEarlier'),!canMove || selectedHere[0]===group.pages[0]),
     command('move-later',f('moveLater'),!canMove || selectedHere.at(-1)===group.pages.at(-1)),
   ];
   if(!compact)commands.push(command('rotate-left',t('ui011')),command('rotate-right',t('ui012')),
     command('transfer',t('ui013')),command('extract',t('ui014')));
-  commands.push(command('delete',t('ui015')));
+  commands.push(...comments,command('delete',t('ui015')));
   return commands;
 }
 
@@ -553,18 +556,18 @@ function render() {
     menuTrigger.title=menuTrigger.ariaLabel;
     menuTrigger.setAttribute('aria-haspopup','menu');
     menuTrigger.setAttribute('aria-expanded','false');
-    el.setAttribute('aria-keyshortcuts','Shift+F10');
+    el.setAttribute('aria-keyshortcuts','Enter Shift+F10');
     el.after(menuTrigger);
     const showPageMenu=(compact:boolean,focus:boolean,at=menuTrigger.getBoundingClientRect(),returnFocus=el)=>{
-      if(busy || !state.document.capabilities.assemble)return;
+      if(busy || (compact && !state.document.capabilities.assemble) || menuTrigger.hidden)return;
       if(!selected.has(el.dataset.id!))selectCard(el,false,false);
       activeGroup=el.dataset.group!;
       openContextMenu({trigger:menuTrigger,returnFocus,label:`${f('selectedPages')} (${selected.size})`,anchor:at,commands:pageCommands(el,compact),compact,focus});
     };
-    menuTrigger.hidden=!state.document.capabilities.assemble;
+    menuTrigger.hidden=!state.document.capabilities.assemble && !state.document.capabilities.annotate;
     menuTrigger.onclick=()=>showPageMenu(false,true,menuTrigger.getBoundingClientRect(),menuTrigger);
     el.oncontextmenu=e=>{
-      if(!state.document.capabilities.assemble)return;
+      if(menuTrigger.hidden)return;
       e.preventDefault();
       showPageMenu(false,true,e.button===2?new DOMRect(e.clientX,e.clientY,0,0):undefined);
     };
@@ -573,10 +576,16 @@ function render() {
       selectCard(el,e.shiftKey,e.ctrlKey);
       if(selected.has(el.dataset.id!))showPageMenu(true,false);
     });
-    el.addEventListener("dblclick", () => void preview(el.dataset.id!));
+    el.addEventListener("dblclick", e => {
+      if(e.button===0 && Date.now()-dragFinishedAt>=300)void action('read-page',el);
+    });
     el.addEventListener("keydown", e => {
       if(contextKey(e)){e.preventDefault();showPageMenu(false,true);return;}
-      if (e.key === "Enter") void preview(el.dataset.id!);
+      if(e.key==='Enter'){
+        e.preventDefault();
+        if(!e.repeat)void action('read-page',el);
+        return;
+      }
       if (e.key === ' ') {
         e.preventDefault();
         selectCard(el,e.shiftKey,e.ctrlKey);
@@ -846,13 +855,13 @@ async function importPaths(paths: string[], insert?: {groupId:string; at:number}
     render();
   }
 }
-function rememberPageForReading(page:Page) {
+function rememberPageForReading(page:Page,fromTop=false) {
   const group=state.project.groups.find(g=>g.id===activeGroup);
   const index=group?.pages.findIndex(p=>p.id===page.id)??-1;
   if(index<0)return;
   const key=readerKey(), session=readerSessions.get(key);
   if(!session)readerSessions.set(key,{position:{page:index,zoom:1,fit:'width'},search:{query:'',open:false}});
-  else if(session.position.page!==index){
+  else if(fromTop || session.position.page!==index){
     session.position.page=index;
     delete session.position.anchor;
   }
@@ -1400,6 +1409,13 @@ async function action(name: string, el: HTMLElement) {
     case 'open-pdf': await choosePdf(); break;
     case 'save-pdf': await savePdf(false); break;
     case 'save-pdf-as': await savePdf(true); break;
+    case 'page-comments': if(state.document.capabilities.annotate)await preview(el.dataset.id!); break;
+    case 'read-page': {
+      activeGroup=el.dataset.group!;
+      rememberPageForReading(pageById(el.dataset.id!),true);
+      await switchMode('view');
+      break;
+    }
     case 'view-mode': {
       if(state.document.mode==='edit' && selected.size===1)rememberPageForReading(pageById([...selected][0]));
       await switchMode('view');

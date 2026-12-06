@@ -29,8 +29,9 @@ try{
   assert(after.length===before.project.groups[0].pages.length+1,'Ctrl + pointer drag must copy');
   assert(after.at(-1).id!==first.id && after.at(-1).index===first.index,'Copied identity and source');
   const p=await point('.page-card');
-  await mouse('mousePressed',p,{button:'left',buttons:1,clickCount:2});
-  await mouse('mouseReleased',p,{button:'left',buttons:0,clickCount:2});
+  await mouse('mousePressed',p,{button:'right',buttons:2,clickCount:1});
+  await mouse('mouseReleased',p,{button:'right',buttons:0,clickCount:1});
+  await evaluate('document.querySelector("[data-command=page-comments]").click()');
   await evaluate('document.querySelector("#comment-text").value="確認済み\\n日本語コメント";document.querySelector("#c-y").value="120";document.querySelector("#comment-form").requestSubmit()');
   await settled();
   state=await run({op:'state'});
@@ -39,5 +40,5 @@ try{
   const dark=await send('Page.captureScreenshot',{format:'png'});writeFileSync('output/verification/ui-final-dark.png',Buffer.from(dark.data,'base64'));
   await evaluate('document.querySelector("#theme").value="light";document.querySelector("#theme").dispatchEvent(new Event("change"))');
   const light=await send('Page.captureScreenshot',{format:'png'});writeFileSync('output/verification/ui-final-light.png',Buffer.from(light.data,'base64'));
-  console.log('PASS: trusted Ctrl-drag copy, double-click preview, Japanese comment form, light/dark screenshots');
+  console.log('PASS: trusted Ctrl-drag copy, page comment menu, Japanese comment form, light/dark screenshots');
 }finally{socket.close();}
