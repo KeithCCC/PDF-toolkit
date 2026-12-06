@@ -37,11 +37,12 @@ try {
  assert.ok(after.project.groups[0].pages[0].text_edits.replacements.some(e=>e.replacement.text==='Close keeps this draft'),'Close discarded the text draft');
  await evaluate("document.querySelector('[data-action=edit-text]').click()");await wait("document.querySelector('#dialog').open && document.querySelectorAll('.text-region').length>=2");
  await evaluate("document.querySelectorAll('.text-region')[0].click()");await wait("!document.querySelector('#text-controls').disabled");
- await evaluate("document.querySelector('#text-content').value='Selection keeps this draft';document.querySelector('#text-width').value='400';document.querySelector('#text-height').value='100';document.querySelectorAll('.text-region')[1].click()");
+ const nextText=await evaluate("(()=>{document.querySelector('#text-content').value='Selection keeps this draft';document.querySelector('#text-width').value='400';document.querySelector('#text-height').value='100';const target=document.querySelectorAll('.text-region')[1];target.click();return target.ariaLabel})()");
  await wait("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>s.project.groups[0].pages[0].text_edits.replacements.some(e=>e.replacement.text==='Selection keeps this draft')).catch(()=>false)");
  // Invalid input must keep the editor open instead of losing the draft.
+ await wait(`document.querySelector('#text-content').value===${JSON.stringify(nextText)} && !document.querySelector('#text-controls').disabled`);
  await evaluate("document.querySelector('#text-content').value='Invalid width';document.querySelector('#text-width').value='0';document.querySelector('#dialog [data-action=close-dialog]').click()");
- await new Promise(r=>setTimeout(r,500));assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
+ await wait("document.querySelector('#dialog[open] .dialog-error')");
  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await new Promise(r=>setTimeout(r,200));assert.equal(await evaluate("document.querySelector('#dialog').open"),true);
  await evaluate("document.querySelector('#text-discard-input').click()");
  await wait("!document.querySelector('#dialog').open");await evaluate("new Promise(requestAnimationFrame)");
