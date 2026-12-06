@@ -1,11 +1,13 @@
 """Original, non-confidential documents for real Store screenshots (PyMuPDF)."""
 from pathlib import Path
+import json
 import sys
 import pymupdf as pdf
 
 root = Path(__file__).resolve().parents[1]
-out = root / "output/releases/1.1.0/samples"
-tools = root / "output/verification/store-1.1.0"
+version = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
+out = root / "output/releases" / version / "samples"
+tools = root / "output/verification" / f"store-{version}"
 sys.path.insert(0, str(tools / "python-deps"))
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont

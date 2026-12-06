@@ -1,8 +1,10 @@
 // Capture the exact Store executable through its real UI, using only owned samples/profile.
 import assert from 'node:assert/strict';
-import {mkdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
-const out=path.resolve('output/releases/1.1.0');
+const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+const out=path.resolve('output/releases',version);
+const captureRoot=path.resolve('output/verification','store-'+version);
 const pages=await(await fetch('http://127.0.0.1:9245/json/list')).json();
 const ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
 await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
@@ -20,8 +22,8 @@ try {
  await wait('!!window.__TAURI_INTERNALS__');
  assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"),'lab.dailyai.pdf-toolkit.msix.store');
  const settings=await run({op:'settings'});
- assert.equal(settings.channel,'msix-store');assert.equal(settings.packageFamily,null);assert.equal(settings.version,'1.1.0');
- assert.ok(path.resolve(settings.recoveryPath).startsWith(path.resolve('output/verification/store-1.1.0')+path.sep),'Refusing to alter a non-capture profile');
+ assert.equal(settings.channel,'msix-store');assert.equal(settings.packageFamily,null);assert.equal(settings.version,version);
+ assert.ok(path.resolve(settings.recoveryPath).startsWith(captureRoot+path.sep),'Refusing to alter a non-capture profile');
  await send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:1,mobile:false});
  for(const [locale,language] of [['en-US','en'],['ja-JP','ja']]){
   const folder=path.join(out,'screenshots',locale);mkdirSync(folder,{recursive:true});
@@ -47,25 +49,27 @@ try {
   await capture('01-reader-tabs.png');
   await click('#focus-reading');await wait("document.querySelector('.app-shell').dataset.focus==='true'");
   await capture('02-focus-reading.png');await click('#exit-reading');
-  await click('[data-action=organize-pages]');await wait("document.querySelector('.app-shell').dataset.mode==='edit' && document.querySelector('.page-card')");
-  await click('.page-card');await click('[data-action=edit-text]');
+  await click('[data-action=edit-text]');
   const heading=language==='ja'?'プロジェクト概要':'Project overview';
   const region='.text-region[aria-label='+JSON.stringify(heading)+']';
   await wait(`!!document.querySelector(${JSON.stringify(region)}) && document.querySelector('#text-page-image')?.naturalWidth>0`);
   await click(region);await wait("!document.querySelector('#text-controls').disabled");
   assert.equal(await evaluate("document.querySelector('#text-content').value"),heading);
-  if(language==='ja'){
-   // Choose the app's bundled Japanese family, as a user would for an imported font.
-   await evaluate("document.querySelector('#text-font').value='noto-sans-jp';document.querySelector('#text-font').dispatchEvent(new Event('change'));document.querySelector('#text-size').value='32';document.querySelector('#text-width').value='420';document.querySelector('#text-height').value='90';document.querySelector('#text-editor-form').requestSubmit()");
-   await wait("document.querySelector('#text-controls').disabled || document.querySelector('#notice.error[data-visible=true]')");
-   assert.equal(await evaluate("!!document.querySelector('#notice.error[data-visible=true]')"),false,await evaluate("document.querySelector('#notice').textContent"));
-   await click(region);
-   assert.equal(await evaluate("document.querySelector('#text-font-note').textContent"),'');
-  }
+  const draft=language==='ja'?'プロジェクト概要（確認用）':'Project overview for review';
+  await evaluate(`(() => {
+   const setField=(id,value)=>{const el=document.getElementById(id);el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}));};
+   setField('text-font',${JSON.stringify(language==='ja'?'noto-sans-jp':'Helvetica')});
+   setField('text-width','520');setField('text-height','65');setField('text-size','32');
+   const input=document.querySelector('#text-content');
+   input.focus();input.select();
+  })()`);
+  await send('Input.insertText',{text:draft});
+  await wait(`document.querySelector('.inline-frame.projected svg text')?.textContent===${JSON.stringify(draft)}`);
+  assert.equal(await evaluate("document.querySelector('#text-font-note').textContent"),'');
   await capture('03-text-editing.png');
-  await click('#dialog [data-action=close-dialog]');await wait("!document.querySelector('#dialog').open");
-  // Real supported import into the current file, then normal mode toggle refreshes the UI.
-  await run({op:'import',path:path.join(out,'samples',locale,notes)});
+  await click('#text-organize-mode');await wait("!document.querySelector('#dialog').open && document.querySelector('.page-card')");
+  const group=(await run({op:'state'})).project.groups[0];
+  await run({op:'import',path:path.join(out,'samples',locale,notes),target:group.id,at:group.pages.length});
   await click('[data-action=view-mode]');await click('[data-action=organize-pages]');
   await wait("document.querySelectorAll('.page-card').length===5");
   await evaluate("document.querySelector('#size').value='310';document.querySelector('#size').dispatchEvent(new Event('input'))");
@@ -75,9 +79,9 @@ try {
  }
  for(const tab of (await run({op:'state'})).tabs??[])await run({op:'close_tab',tabId:tab.id,discard:true});
  await run({op:'discard_recovery'});
- writeFileSync(path.resolve('output/verification/store-1.1.0/screenshot-capture.json'),JSON.stringify({version:settings.version,channel:settings.channel,packaged:false,profile:settings.recoveryPath,screenshots:evidence},null,2));
+ writeFileSync(path.join(captureRoot,'screenshot-capture.json'),JSON.stringify({version:settings.version,channel:settings.channel,packaged:false,profile:settings.recoveryPath,screenshots:evidence},null,2));
  console.log(JSON.stringify({passed:true,screenshots:evidence}));
 } catch(error){
- const shot=await send('Page.captureScreenshot',{format:'png'}).catch(()=>null);if(shot)writeFileSync(path.join(out,'capture-failure.png'),Buffer.from(shot.data,'base64'));
+ const shot=await send('Page.captureScreenshot',{format:'png'}).catch(()=>null);if(shot)writeFileSync(path.join(captureRoot,'capture-failure.png'),Buffer.from(shot.data,'base64'));
  throw error;
 } finally {await send('Emulation.clearDeviceMetricsOverride').catch(()=>{});ws.close();}

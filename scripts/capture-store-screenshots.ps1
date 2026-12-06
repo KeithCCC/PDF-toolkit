@@ -1,11 +1,12 @@
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $artifact=Get-Content (Join-Path $root 'output/msix/Store/artifact.json') -Raw | ConvertFrom-Json
-if($artifact.Mode -ne 'Store' -or $artifact.Identity -ne 'DailyAILab.KoharuPDF' -or $artifact.Version -ne '1.1.0.0'){throw 'Build the Store 1.1.0.0 artifact first'}
+$appVersion=(Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
+if($artifact.Mode -ne 'Store' -or $artifact.Identity -ne 'DailyAILab.KoharuPDF' -or $artifact.Version -ne "$appVersion.0"){throw 'Build the matching Store artifact before capturing screenshots'}
 $allowed=[IO.Path]::GetFullPath((Join-Path $root 'output/msix/Store'))+[IO.Path]::DirectorySeparatorChar
 $stage=[IO.Path]::GetFullPath($artifact.Stage)
 if(!$stage.StartsWith($allowed,[StringComparison]::OrdinalIgnoreCase)){throw 'Store stage is outside the expected directory'}
-$captureRoot=Join-Path $root 'output/verification/store-1.1.0'
+$captureRoot=Join-Path $root "output/verification/store-$appVersion"
 [IO.Directory]::CreateDirectory($captureRoot)|Out-Null
 $savedLocal=$env:LOCALAPPDATA;$savedArgs=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;$savedWebData=$env:WEBVIEW2_USER_DATA_FOLDER
 $captureProcess=$null
