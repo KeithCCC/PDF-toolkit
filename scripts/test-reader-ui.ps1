@@ -26,11 +26,16 @@ try {
  & "$PSScriptRoot/start-reader-test.ps1" -Build:$Build -ResetSyntheticSession -EnableDiagnostics -PdfPath $searchFixture
  Wait-Reader
  Invoke-ReaderCheck 'verify-reader-search.mjs' @('--synthetic')
+ Invoke-ReaderCheck 'verify-reader-highlights.mjs'
  Invoke-ReaderCheck 'verify-target-menus.mjs'
  # Reopen the fixture with its original save destination after the page removal test.
  & "$PSScriptRoot/start-reader-test.ps1" -ResetSyntheticSession -EnableDiagnostics -PdfPath $searchFixture
  Wait-Reader
  Invoke-ReaderCheck 'verify-document-modes.mjs'
+ & "$PSScriptRoot/start-reader-test.ps1" -ResetSyntheticSession -EnableDiagnostics -PdfPath (Join-Path $root 'output/verification/reader/reader-interactions.pdf')
+ Wait-Reader
+ Invoke-ReaderCheck 'verify-print-settings.mjs'
+ Invoke-ReaderCheck 'verify-reader-web-links.mjs'
  $fixture=(Get-ChildItem -LiteralPath (Join-Path $root 'output/verification/reader') -Filter '*reader input.pdf' -File).FullName
  & "$PSScriptRoot/start-reader-test.ps1" -ResetSyntheticSession -EnableDiagnostics -PdfPath $fixture
  Wait-Reader
@@ -47,6 +52,14 @@ try {
  & "$PSScriptRoot/start-reader-test.ps1" -EnableDiagnostics
  Wait-Reader
  Invoke-ReaderCheck 'verify-file-tabs.mjs' @('--recover')
+ $historyProcesses=Get-Process -Name pdf-toolkit -ErrorAction SilentlyContinue|Where-Object Path -EQ $exe
+ if(!$historyProcesses){throw 'Dedicated reader preview was not running before history restart test'}
+ Invoke-ReaderCheck 'verify-reader-history.mjs' @('--prepare-restart')
+ $remainingHistoryProcesses=@($historyProcesses | Where-Object { !$_.HasExited })
+ if($remainingHistoryProcesses.Count){Wait-Process -InputObject $remainingHistoryProcesses -Timeout 15}
+ & "$PSScriptRoot/start-reader-test.ps1" -EnableDiagnostics
+ Wait-Reader
+ Invoke-ReaderCheck 'verify-reader-history.mjs' @('--after-restart')
  Invoke-ReaderCheck 'verify-window-close.mjs'
  Write-Output 'Reader/tab desktop acceptance passed; dedicated test window closed.'
 } finally {$env:KOHARU_TEST_SUITE=$oldSuite;Pop-Location}

@@ -37,7 +37,7 @@ pub fn save_with_document(
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("manifest.json", options)?;
     zip.write_all(&serde_json::to_vec(&Manifest {
-        version: 4,
+        version: 5,
         project: project.clone(),
         document: document.cloned(),
     })?)?;
@@ -83,8 +83,13 @@ pub fn load_with_document(
     zip.by_name("manifest.json")?
         .take(16 * 1024 * 1024)
         .read_to_string(&mut manifest)?;
-    let m: Manifest = serde_json::from_str(&manifest)?;
-    anyhow::ensure!(matches!(m.version, 1..=4), crate::ui_message!("r149"));
+    let mut m: Manifest = serde_json::from_str(&manifest)?;
+    anyhow::ensure!(matches!(m.version, 1..=5), crate::ui_message!("r149"));
+    if m.version < 5 {
+        for page in m.project.groups.iter_mut().flat_map(|g| &mut g.pages) {
+            page.highlights.clear();
+        }
+    }
     for group in &m.project.groups {
         group.pdf_settings.decorations.validate()?;
     }
@@ -92,6 +97,7 @@ pub fn load_with_document(
     let mut total = 0u64;
     for p in m.project.groups.iter().flat_map(|g| &g.pages) {
         p.text_edits.validate()?;
+        for highlight in &p.highlights { highlight.validate()?; }
         anyhow::ensure!(
             p.source
                 .chars()

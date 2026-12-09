@@ -2,13 +2,15 @@ import {createModeStrip,updateModeStrip,dismissModeGuide} from './mode-strip';
 import {toolbarIcon} from './toolbar-icons';
 import {f} from './feature-text';
 import {closeContextMenu,contextKey,openContextMenu} from './context-menu';
+import {choosePrintSettings,type PrintSetup} from './print-settings';
 import {r} from './reader-labels';
+import {readingHistory,recentLabel,renderRecent,type RecentList,type BookMark} from './recent';
 import {retryBusy} from './ipc';
 import {resolveFileChanges,resolveAllFileChanges,type FileResolution} from './file-workflow';
 import {mountViewer,type ReaderSearchState} from './viewer';
 import type {SelectedText} from './reader-selection';
 import {openTextEditor,type TextEdits} from './text-editor';
-import type {DocumentState,ViewerPosition} from './document';
+import {rotateFraction,type DocumentState,type ViewerPosition} from './document';
 import { t } from "./i18n/index.ts";
 import { getLocale } from './i18n/index.ts';
 import { clearRecovery } from './recovery';
@@ -46,6 +48,7 @@ type Group = { id: string; name: string; pages: Page[]; pdf_settings: PdfSetting
 type FileTab={id:string;name:string;dirty:boolean;mode:'view'|'edit';path:string|null};
 type Snapshot = {
   activeTab:string;tabs:FileTab[];workspaceDirty:boolean;
+  recent?:BookMark|null;historyError?:string;
   project: { groups: Group[] };
   names: Record<string, string>;
   canUndo: boolean;
@@ -93,9 +96,11 @@ const call = <T = any>(request: object): Promise<T> => {
     if(error && typeof error==='object' && 'message' in error)throw new Error(String(error.message));
     throw error;
   });
-  queue = work.catch(() => {});
+  if (!('op' in request && request.op==='print_document')) queue = work.catch(() => {});
   return work;
 };
+const historyStore=readingHistory(call,error=>toast(String(error),true));
+const flushReading=()=>{reader?.rememberPosition();return historyStore.flush();};
 const esc = (s: unknown) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -136,7 +141,7 @@ function toast(message: string, error = false) {
 function shell() {
   document.querySelector("#app")!.innerHTML =
     t("ui000", { p0: localStorage.getItem("theme") ?? "light", p1: btn("open-project", t("ui001")), p2: btn("save-project", t("ui002"), "save"), p3: btn("help", t("ui003")), p4: btn("import", t("ui004"), "plus"), p5: btn("office", t("ui005"), "file"), p6: btn("merge-inbox", t("ui006"), "file", true), p7: btn("export", t("ui007"), "export"), p8: btn("cancel", t("ui008")) });
-  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}<div class="separator"></div>${btn('open-pending',f('pending'))}`);
+  document.querySelector('.primary-toolbar')!.insertAdjacentHTML('afterbegin',`${btn('open-pdf',f('open'),'file')}${btn('save-pdf',f('save'),'save')}${btn('save-pdf-as',f('saveAs'))}${btn('print-pdf',f('print'))}${btn('print-current',f('printCurrent'))}<div class="separator"></div>${btn('open-pending',f('pending'))}`);
   document.querySelector('.menus')!.insertAdjacentHTML('beforeend',btn('settings',s('settings')));
   compactToolbar();
   document.querySelector('header')!.insertAdjacentHTML('afterbegin',`<nav id="document-tabs" class="file-tabs" role="tablist" aria-label="${r('files')}"></nav>`);
@@ -167,6 +172,11 @@ function shell() {
   document.addEventListener('pointerdown',event=>{const menu=$<HTMLDetailsElement>('#app-menu');if(menu.open&&!menu.contains(event.target as Node))menu.open=false;});
   document.addEventListener("keydown", (e) => {
     const dialogOpen = $<HTMLDialogElement>('#dialog').open;
+    if(e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='p'){
+      e.preventDefault();
+      if(!dialogOpen && !textPage && !e.isComposing && !busy)void printActiveDocument();
+      return;
+    }
     if(textPage && !dialogOpen)return;
     if (reader && !dialogOpen && !e.isComposing) {
       if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
@@ -192,6 +202,12 @@ function shell() {
     }
     if(e.ctrlKey && e.key.toLowerCase()==='s' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void savePdf(e.shiftKey);return;}
     if(e.ctrlKey && e.key.toLowerCase()==='o' && !$<HTMLDialogElement>('#dialog').open){e.preventDefault();void choosePdf();return;}
+    if(state.document.mode==='view' && e.ctrlKey && ['z','y'].includes(e.key.toLowerCase()) &&
+      !(e.target as Element).closest('input,textarea,select,dialog') && !textPage){
+      const redo=e.shiftKey || e.key.toLowerCase()==='y';
+      if(redo?state.canRedo:state.canUndo){e.preventDefault();void changeReaderAnnotation({op:redo?'redo':'undo'});}
+      return;
+    }
     if(state.document.mode==='view'||textPage)return;
     if (
       (e.target as Element).matches("input,textarea,select") ||
@@ -214,7 +230,7 @@ function compactToolbar() {
   const toolbar=$('.primary-toolbar');
   const take=(name:string)=>document.querySelector<HTMLElement>(`[data-action="${name}"]`)!;
   const open=take('open-pdf'),save=take('save-pdf');
-  const commands=['save-pdf-as','open-pending','open-project','save-project','import','office','merge-inbox','export','help','settings'].map(take);
+  const commands=['print-pdf','print-current','save-pdf-as','open-pending','open-project','save-project','import','office','merge-inbox','export','help','settings'].map(take);
   const theme=$<HTMLSelectElement>('#theme');
   toolbar.innerHTML=`
     <div class="reader-file-actions"></div><output id="pdf-save-status" role="status"></output>
@@ -256,6 +272,7 @@ function compactToolbar() {
   arrangeControls();
   narrow.addEventListener('change',arrangeControls);
   $('#app-menu-commands').append(...commands);
+  $('#app-menu-commands').insertAdjacentHTML('afterbegin',btn('recent',recentLabel('title')));
   $('#app-menu-commands').insertAdjacentHTML('beforeend',btn('default-viewer',r('defaultViewer')));
   $('#reader-theme-label').append(theme);
   const exit=document.createElement('button');exit.id='exit-reading';exit.dataset.action='exit-reading';exit.textContent=r('exit');$('.app-shell').append(exit);
@@ -263,6 +280,7 @@ function compactToolbar() {
 }
 async function selectFileTab(id:string,focus=false) {
   if(busy||textPage||$<HTMLDialogElement>('#dialog').open)return false;
+  await flushReading();
   try {state=await work(f('loading'),()=>call<Snapshot>({op:'switch_tab',tabId:id}));activeGroup=state.document.active_group;selected.clear();render();if(focus)document.querySelector<HTMLElement>(`.file-tab-select[data-id="${id}"]`)?.focus();return true;}catch(error){toast(String(error),true);return false;}
 }
 async function closeFileTab(id:string) {
@@ -272,7 +290,9 @@ async function closeFileTab(id:string) {
     const previous=state.activeTab;
     let decision:FileResolution='saved';
     if(tab.dirty){if(!await selectFileTab(id))return;decision=await resolveUnsaved(id);if(decision==='cancel'){if(previous!==id)await selectFileTab(previous);return;}}
+    await flushReading();
     try {state=await work(f('loading'),()=>call<Snapshot>({op:'close_tab',tabId:id,discard:decision==='discard'}));activeGroup=state.document.active_group;selected.clear();render();
+      historyStore.forgetTab(id);
       for(const key of readerSessions.keys()){
         if(JSON.parse(key)[0]===id)readerSessions.delete(key);
       }
@@ -303,6 +323,8 @@ function setFocusReading(enabled:boolean) {
   (enabled?$('#exit-reading'):collapsedMenu?.querySelector('summary')??trigger).focus();
 }
 function selection() {
+  const group=state.project.groups.find(g=>g.id===activeGroup);
+  $<HTMLButtonElement>('[data-action=print-current]').disabled=!group?.pages.length || (state.document.mode==='edit' && !group.pages.some(p=>p.id===anchor && selected.has(p.id)));
   $('#pdf-save-status').textContent=state.dirtyGroups.includes(activeGroup)?f('pdfUnsaved'):'';
   document.querySelectorAll<HTMLElement>(".page-card").forEach((el) => {
     const active=selected.has(el.dataset.id!);
@@ -316,7 +338,7 @@ function selection() {
     return pages.length?[group.name+' '+pages.join(', ')]:[];
   }).join(' / ');
   $("#edit-toolbar").innerHTML =
-    `${btn("insert-pages",f("insertPages"),"plus",!state.document.capabilities.assemble)}${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}<output class="selection-summary" aria-live="polite" title="${esc(targets)}">${f('selectedPages')} (${selected.size})${targets ? ` · ${esc(targets)}` : ''}</output><div class="spacer"></div>${btn("range", t("ui016"))}`;
+    `${btn("insert-pages",f("insertPages"),"plus",!state.document.capabilities.assemble)}${btn("undo", t("ui009"), "undo", !state.canUndo)}${btn("redo", t("ui010"), "redo", !state.canRedo)}${btn("rotate-left",t("ui011"),"left",!selected.size || !state.document.capabilities.assemble)}${btn("rotate-right",t("ui012"),"right",!selected.size || !state.document.capabilities.assemble)}<output class="selection-summary" aria-live="polite" title="${esc(targets)}">${f('selectedPages')} (${selected.size})${targets ? ` · ${esc(targets)}` : ''}</output><div class="spacer"></div>${btn("range", t("ui016"))}`;
   $("#status").textContent =
     t("ui017", { p0: state.project.groups.length, p1: allPages().length, p2: selected.size, p3: state.dirty ? t("ui018") : "" });
 }
@@ -463,8 +485,8 @@ function render() {
   $<HTMLSelectElement>('#reader-document').innerHTML=state.project.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===activeGroup?'selected':''}>${esc(g.name)}</option>`).join('');
   $('.app-shell').dataset.workspace=textPage?'text':state.document.mode==='view'?'view':'organize';
   $('.brand span').textContent=f(textPage?'textMode':state.document.mode==='view'?'readingMode':'pagesMode');
-  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
-  for(const action of ['save-pdf','save-pdf-as'])$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length;
+  for(const [key,label] of Object.entries({'open-pdf':f('open'),'save-pdf':f('save'),'save-pdf-as':f('saveAs'),'print-pdf':f('print'),'print-current':f('printCurrent'),export:f('advanced')}))document.querySelectorAll<HTMLElement>(`[data-action="${key}"] span`).forEach(el=>{el.textContent=label;if(key==='open-pdf'||key==='save-pdf'){el.parentElement!.setAttribute('aria-label',label);el.parentElement!.setAttribute('title',label);}});
+  for(const action of ['save-pdf','save-pdf-as','print-pdf'])$<HTMLButtonElement>(`[data-action="${action}"]`).disabled=!allPages().length;
   const canOrganize=state.document.capabilities.assemble || state.document.capabilities.annotate || !allPages().length;
   updateModeStrip($('.primary-toolbar .mode-strip'),textPage?'text':state.document.mode==='view'?'reading':'pages',
     !!group?.pages.length && state.document.capabilities.modify_text,canOrganize);
@@ -476,7 +498,7 @@ function render() {
   if(state.document.mode==='view') {
     $('#sidebar').innerHTML=state.project.groups.map(g=>`<button data-action="group" data-id="${esc(g.id)}" class="${g.id===activeGroup?'active':''}">${esc(g.name)} <small>${g.pages.length}</small></button>`).join('');
     const group=state.project.groups.find(g=>g.id===activeGroup);
-    if(!group?.pages.length)$('#main').innerHTML=`<div class="reader-empty">${icon('file')}<h1>Koharu PDF</h1><p>${f('read')}</p>${btn('open-pdf',f('open'),'file')}</div>`;
+    if(!group?.pages.length)$('#main').innerHTML=`<div class="reader-empty">${icon('file')}<h1>Koharu PDF</h1><p>${f('read')}</p>${btn('open-pdf',f('open'),'file')}${btn('recent',recentLabel('title'))}</div>`;
     else {
       const key = readerKey();
       let session = readerSessions.get(key);
@@ -484,8 +506,15 @@ function render() {
         session = {position: {page: 0, zoom: 1, fit: 'width'}, search: {query: '', open: false}};
         readerSessions.set(key, session);
       }
+      const tabId = state.activeTab;
       reader = mountViewer($('#main'), {
         pages: group.pages,
+        positionChanged:state.dirtyGroups.includes(group.id)?undefined:position=>historyStore.observe(key,position),
+        openWeb:(pageId,linkId)=>void call({op:'open_web_link',tabId,groupId:group.id,pageId,linkId}).catch(error=>toast(String(error),true)),
+        highlights: state.document.capabilities.annotate ? {
+          add: selections=>void changeReaderAnnotation({op:'add_highlights',group:group.id,selections:selections.map(s=>({page:group.pages[s.index].id,quads:s.quads}))}),
+          change:(index,id,color)=>void changeReaderAnnotation({op:'change_highlight',page:group.pages[index].id,id,color}),
+        } : undefined,
         canCopy: state.document.capabilities.copy_text,
         editSelection: state.document.capabilities.modify_text
           ? (index,target)=>void editPageText(group.pages[index],undefined,target)
@@ -493,8 +522,9 @@ function render() {
         position: session.position,
         search: session.search,
         revision: JSON.stringify(group.pages.map(p=>[p.id,p.rotation,p.text_edits])),
-        renderPage: (index, width) => call({op: 'render_document_page', groupId: group.id, index, width}),
-        pageContent: index => call({op: 'reader_page_content', groupId: group.id, index}),
+        renderPage: (index, width) => call({op: 'render_document_page', tabId, groupId: group.id, pageId: group.pages[index].id, index, width}),
+        pageContent: index => call({op: 'reader_page_content', tabId, groupId: group.id, index}),
+        outline: () => call({op: 'document_outline', tabId, groupId: group.id}),
         searchPages: (query, start, end) => call({op: 'search_document_pages', groupId: group.id, query, start, end}),
         controlsHost: $('#reader-controls-host'),
         pagerHost: $('#reader-pager-host'),
@@ -866,6 +896,22 @@ function rememberPageForReading(page:Page,fromTop=false) {
     delete session.position.anchor;
   }
 }
+async function changeReaderAnnotation(request:object){
+  if(busy || state.document.mode!=='view')return;
+  if(state.signed && !await confirm(f('signed'),{title:f('editPdf'),kind:'warning'}))return;
+  reader?.rememberPosition();
+  const groupId=activeGroup;
+  try {
+    await work(f('highlight'),async()=>{
+      await call({op:'set_mode',mode:'edit',groupId});
+      try { await call(request); }
+      finally {state=await call<Snapshot>({op:'set_mode',mode:'view',groupId});}
+    });
+    if(state.recoveryError)toast(state.recoveryError,true);
+  }catch(error){toast(String(error),true);}
+  render();
+  reader?.focus();
+}
 async function switchMode(mode:'view'|'edit') {
   if(busy)return false;
   if(state.document.mode===mode)return true;
@@ -884,6 +930,16 @@ async function switchMode(mode:'view'|'edit') {
       anchor=readingPage.id;
     }
     render();
+    if(mode==='edit' && position?.viewRotations?.size){
+      // The reader captured its last anchor at disposal, in the temporary orientation.
+      const saved=position.anchor;
+      if(saved?.pageId){
+        const point=rotateFraction({x:saved.fx,y:saved.fy},-(position.viewRotations.get(saved.pageId)??0));
+        saved.fx=point.x;
+        saved.fy=point.y;
+      }
+      position.viewRotations.clear();
+    }
     if(mode==='view')reader?.focus();
     if(readingPage)requestAnimationFrame(()=>{
       document.querySelector<HTMLElement>(`.page-card[data-id="${readingPage.id}"]`)?.scrollIntoView({block:'center'});
@@ -899,13 +955,60 @@ async function choosePdf() {
   const paths=await open({multiple:true,filters:[{name:'PDF',extensions:['pdf']}]});
   if(paths)for(const path of Array.isArray(paths)?paths:[paths])await openPdf(path);
 }
+async function showRecent(){
+  const list=isTauri()?await call<RecentList>({op:'recent_list'}):{enabled:true,entries:[]};
+  const d=dialog(recentLabel('title'),'<div class="recent-list"></div><p class="recent-error" role="status"></p>');
+  const error=(e:unknown)=>{d.querySelector('.recent-error')!.textContent=String(e);};
+  renderRecent(d.querySelector('.recent-list')!,list,async id=>{
+    try{const path=await call<string>({op:'recent_path',id});closeDialog();await openPdf(path);}catch(e){error(e);}
+  },async id=>{
+    try{await call({op:'recent_remove',id});await showRecent();}catch(e){error(e);}
+  });
+  if(list.entries.length){
+    const clear=document.createElement('button');clear.textContent=recentLabel('clear');d.querySelector('.recent-list')!.after(clear);
+    clear.onclick=async()=>{if(await confirm(recentLabel('confirm'))){await call({op:'recent_clear'});await showRecent();}};
+  }
+}
 async function openPdf(path:string) {
+  await flushReading();
   let password:string|undefined;
   for(let attempt=0;attempt<2;attempt++) {
-    try {state=await work(f('loading'),()=>call<Snapshot>({op:'open_document',path,password,discard:true}));cache.clear();selected.clear();activeGroup=state.document.active_group;render();toast(path);return true;}
+    try {state=await work(f('loading'),()=>call<Snapshot>({op:'open_document',path,password,discard:true}));cache.clear();selected.clear();activeGroup=state.document.active_group;
+      const key=readerKey();historyStore.bind(key,state.recent);
+      if(!readerSessions.has(key) && state.recent?.position)readerSessions.set(key,{position:state.recent.position,search:{query:'',open:false}});
+      render();toast(state.historyError??path,!!state.historyError);return true;}
     catch(error){if(attempt===1){toast(String(error),true);return false;}const input=await askText(f('open'),`${String(error)}\n${f('password')}`,'',true);if(input===null)return false;password=input;}
   }
   return false;
+}
+let printPending=false;
+async function printPdf(tabId:string,groupId:string,currentPageId?:string,draft?:object,currentOnly=false):Promise<boolean>{
+  if(printPending)return false;
+  printPending=true;
+  let setup:PrintSetup|undefined;
+  try {
+    const choice=await nativeDialog(async()=>{
+      setup=await call<PrintSetup>({op:'begin_print',tabId,groupId,currentPageId,draft});
+      return choosePrintSettings(setup,currentOnly,call);
+    });
+    if(!choice || !setup)return true;
+    const result=await call<{status:string}>({op:'print_document',token:setup.token,...choice});
+    if(result.status==='submitted')toast(f('printSubmitted'));
+    return true;
+  }catch(error){toast(String(error),true);return false;}
+  finally{
+    if(setup)await call({op:'end_print',token:setup.token}).catch(error=>toast(String(error),true));
+    printPending=false;
+  }
+}
+async function printActiveDocument(currentOnly=false){
+  const group=state.project.groups.find(g=>g.id===activeGroup);
+  if(!group?.pages.length)return;
+  reader?.rememberPosition();
+  const current=state.document.mode==='view'
+    ?group.pages[readerSessions.get(readerKey())?.position.page??0]?.id
+    :group.pages.find(p=>p.id===anchor && selected.has(p.id))?.id;
+  if(!currentOnly || current)await printPdf(state.activeTab,group.id,current,undefined,currentOnly);
 }
 async function savePdf(saveAs=false,groupId=activeGroup,tabId=state.activeTab):Promise<boolean>{return documentWorkflow(()=>savePdfImpl(saveAs,groupId,tabId));}
 async function savePdfImpl(saveAs:boolean,groupId:string,tabId:string):Promise<boolean> {
@@ -919,8 +1022,9 @@ async function savePdfImpl(saveAs:boolean,groupId:string,tabId:string):Promise<b
     if(result.needsPath){path=await save({defaultPath:result.destination??result.defaultName,filters:[{name:'PDF',extensions:['pdf']}]});if(!path)return false;}
     let acknowledgeUnmet=false;
     if(result.report?.met_target===false){acknowledgeUnmet=await confirm(`${f('target')}\n${(result.report.final_bytes/1_000_000).toFixed(3)} MB`,{title:f('save'),kind:'warning'});if(!acknowledgeUnmet)return false;}
-    const saved=await work(f('saving'),()=>call<{snapshot:Snapshot;path:string}>({op:'commit_document_save',token:result.token,tabId:result.tabId,...(path?{path,overwrite:true}:{}),acknowledgeUnmet}));
-    state=saved.snapshot;render();toast(`${f('saved')} ${saved.path}`);return true;
+    await flushReading();
+    const saved=await work(f('saving'),()=>call<{snapshot:Snapshot;path:string;recent?:BookMark;historyError?:string}>({op:'commit_document_save',token:result.token,tabId:result.tabId,...(path?{path,overwrite:true}:{}),acknowledgeUnmet}));
+    state=saved.snapshot;historyStore.bind(JSON.stringify([tabId,groupId]),saved.recent);render();if(saved.historyError)toast(saved.historyError,true);else toast(`${f('saved')} ${saved.path}`);return true;
   }catch(error){toast(String(error),true);return false;}
 }
 async function saveWorkspace(saveAs=false,tabId=state.activeTab){return documentWorkflow(()=>saveWorkspaceImpl(saveAs,tabId));}
@@ -1138,9 +1242,12 @@ async function editPageText(page: Page, back?: () => void, target?:SelectedText)
     selected=new Set([page.id]);
     anchor=page.id;
     if(origin==='edit')render();
+    const printTab=state.activeTab;
     const editor=await openTextEditor({
+      print:(draft,currentOnly)=>printPdf(printTab,group.id,page.id,draft,currentOnly),
       target,
       page,documentName:state.tabs.find(tab=>tab.id===state.activeTab)?.name ?? group.name,pageNumber:index+1,pageCount:group.pages.length,
+      canRotate:state.document.capabilities.assemble,
       canOrganize:state.document.capabilities.assemble || state.document.capabilities.annotate,
       call,change,dialog,notice:toast,
       navigate(mode){destination=mode;returnToPreview=false;},
@@ -1370,7 +1477,10 @@ async function action(name: string, el: HTMLElement) {
   if(name==='settings') {
     if(busy)return;
     if(isTauri()) await initializeSettings(call,true);
+    const recent=isTauri()?await call<RecentList>({op:'recent_list'}):{enabled:true,entries:[]};
     const d=dialog(s('settings'),settingsMarkup());
+    d.querySelector('#settings-form .dialog-actions')!.insertAdjacentHTML('beforebegin',`<label class="check"><input type="checkbox" id="settings-recent" ${recent.enabled?'checked':''}>${recentLabel('record')}</label><p class="hint">${recentLabel('note')}</p><button type="button" id="manage-history">${recentLabel('title')}</button>`);
+    d.querySelector<HTMLButtonElement>('#manage-history')!.onclick=()=>void showRecent();
     $<HTMLSelectElement>('#settings-language').value=preferences.language;
     $<HTMLSelectElement>('#settings-theme').value=preferences.theme;
     $('#settings-form').addEventListener('submit',async event=>{
@@ -1378,6 +1488,8 @@ async function action(name: string, el: HTMLElement) {
       const next:Preferences={language:$<HTMLSelectElement>('#settings-language').value as Preferences['language'],theme:$<HTMLSelectElement>('#settings-theme').value as Preferences['theme'],autosave:$<HTMLInputElement>('#settings-autosave').checked,shell_enabled:$<HTMLInputElement>('#settings-shell').checked};
       try {
         if(isTauri())await call({op:'save_settings',settings:next});
+        const enabled=$<HTMLInputElement>('#settings-recent').checked;
+        if(isTauri() && recent.enabled!==enabled)await call({op:'recent_enabled',enabled});
         applyPreferences(next);closeDialog();refreshLanguage();
       }catch(error){toast(String(error),true);}
     });
@@ -1406,8 +1518,11 @@ async function action(name: string, el: HTMLElement) {
     case 'focus-reading':setFocusReading(true);break;
     case 'exit-reading':setFocusReading(false);break;
     case 'default-viewer':await call({op:'open_default_apps'});toast(r('defaultOpened'));break;
+    case 'recent':await showRecent();break;
     case 'open-pdf': await choosePdf(); break;
     case 'save-pdf': await savePdf(false); break;
+    case 'print-current': await printActiveDocument(true); break;
+    case 'print-pdf': await printActiveDocument(); break;
     case 'save-pdf-as': await savePdf(true); break;
     case 'page-comments': if(state.document.capabilities.annotate)await preview(el.dataset.id!); break;
     case 'read-page': {
@@ -1578,6 +1693,7 @@ async function action(name: string, el: HTMLElement) {
   }
 }
 function refreshLanguage() {
+  document.querySelectorAll('[data-action="recent"] span').forEach(el=>el.textContent=recentLabel('title'));
   $('.primary-toolbar .mode-strip').replaceWith(createModeStrip('toolbar'));
   const translated=document.createElement('template');translated.innerHTML=t('ui000',Object.fromEntries(Array.from({length:9},(_,i)=>['p'+i,''])));
   document.querySelector('footer > span:nth-child(2)')!.textContent=translated.content.querySelector('footer > span:nth-child(2)')!.textContent;
@@ -1618,8 +1734,10 @@ if (isTauri()) {
       toast(t("ui097"), true);
       return;
     }
-    if(pendingTextCommit){e.preventDefault();if(!await pendingTextCommit())return;if(await resolveAllFileTabs())await getCurrentWindow().destroy();return;}
-    if (state.workspaceDirty) {e.preventDefault();if(await resolveAllFileTabs())await getCurrentWindow().destroy();}
+    e.preventDefault();
+    await flushReading();
+    if(pendingTextCommit && !await pendingTextCommit())return;
+    if(!state.workspaceDirty || await resolveAllFileTabs())await getCurrentWindow().destroy();
 
   });
   try {

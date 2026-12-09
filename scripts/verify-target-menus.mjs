@@ -108,7 +108,8 @@ async function checkPageTargets(original) {
   await click('[data-action="organize-pages"]');
   await waitForOrder(original);
   const toolbar = await evaluate("Array.from(document.querySelectorAll('#edit-toolbar [data-action]'), el => el.dataset.action)");
-  for (const id of ['move-earlier','move-later','delete','rotate-left','rotate-right','transfer','extract']) {
+  for (const id of ['rotate-left','rotate-right']) assert.ok(toolbar.includes(id), id);
+  for (const id of ['move-earlier','move-later','delete','transfer','extract']) {
     assert.ok(!toolbar.includes(id), `Page command ${id} leaked into the organizer toolbar`);
   }
   await click(card(b));
@@ -139,6 +140,16 @@ async function checkPageTargets(original) {
   await escape();
   await click(card(c), 'left', 2);
   await escape();
+  const rotations=async()=> (await nativeState()).project.groups[0].pages.map(p=>p.rotation);
+  const before=await rotations();
+  const order=await evaluate(pages('.page-card'));
+  const rotated=before.map((angle,i)=>[b,c].includes(order[i])?(angle+90)%360:angle);
+  await click('#edit-toolbar [data-action="rotate-right"]');
+  await waitFor(`${element('#busy')}.hidden`);
+  assert.deepEqual(await rotations(),rotated);
+  await click('#edit-toolbar [data-action="undo"]');
+  await waitFor(`${element('#busy')}.hidden`);
+  assert.deepEqual(await rotations(),before);
   await click(card(b) + ' + .page-menu-trigger');
   await waitFor(`${element('[data-command="rotate-right"]')}`);
   assert.deepEqual(await evaluate(pages('.page-card.selected')), [b, c], 'The ellipsis preserves multiple selected pages');

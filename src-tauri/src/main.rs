@@ -21,8 +21,11 @@ use std::{
 use tauri::{Emitter, Manager};
 mod activation;
 mod default_apps;
+mod recent;
+mod web_links;
 mod documents;
 mod merge_queue;
+mod printing;
 mod save;
 mod settings;
 mod tabs;
@@ -41,6 +44,7 @@ pub(crate) struct Session {
     recovery_owned: bool,
     recovery_path: Option<PathBuf>,
     opened_file: Option<PathBuf>,
+    reading_sources: HashMap<String, recent::ReadingSource>,
     empty_recovered: bool,
     project: Project,
     sources: HashMap<String, Vec<u8>>,
@@ -60,6 +64,7 @@ pub(crate) struct Session {
 struct State {
     activations: Mutex<activation::ActivationQueue>,
     inbox: Mutex<merge_queue::Inbox>,
+    print_setup: Mutex<Option<printing::Setup>>,
     session: Mutex<tabs::Tabs>,
     cancel: AtomicBool,
     busy: AtomicBool,
@@ -152,6 +157,7 @@ fn record_pdf_export(s: &mut Session, index: usize, path: &std::path::Path) -> R
     if let Some(group) = s.export_groups.get(index).cloned() {
         let binding = pdf_toolkit_core::document::DestinationBinding::capture(path)?;
         s.document.mark_saved(&group, Some(binding))?;
+        s.reading_sources.remove(&group.id);
     }
     Ok(())
 }
@@ -194,6 +200,8 @@ mod output_tests {
             height: 100.,
             rotation: 0,
             copy_restricted: false,
+            print_permission: None,
+            highlights: vec![],
             comments: vec![],
             text_edits: Default::default(),
         });
@@ -315,6 +323,17 @@ fn session_has_unsaved(s: &Session) -> bool {
 fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
     let op = field(&v, "op")?;
     let mut result = match op {
+        "begin_print" | "open_printer_settings" | "refresh_printers" | "printer_options" | "printer_preferences" | "end_print" | "print_document" => return printing::command(state, app, &v),
+        "recent_list" | "recent_path" | "recent_remove" | "recent_clear" | "recent_enabled" | "recent_position" => {
+            let bank = state.session.lock().map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            return recent::command(&state.recovery.with_file_name("recent.json"), &bank, &v);
+        }
+        "open_web_link" => {
+            let bank = state.session.lock().map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            let engine = Engine::new(&state.dll)?;
+            web_links::activate(&bank, &engine, &v, web_links::open)?;
+            return Ok(Value::Null);
+        }
         "open_document" => {
             let mut bank = state
                 .session
@@ -327,7 +346,12 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 v["password"].as_str(),
                 &state.recovery,
             )?;
-            bank.snapshot()
+            let mut result = bank.snapshot();
+            match recent::remember(&state.recovery.with_file_name("recent.json"), &bank, &bank.document.active_group) {
+                Ok(mark) => result["recent"] = mark,
+                Err(error) => result["historyError"] = json!(error.to_string()),
+            }
+            result
         }
         "open_project" => {
             let mut bank = state
@@ -390,6 +414,15 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
             update_recovery_after_save(state, session);
             bank.snapshot()
         }
+        "document_outline" | "render_document_page" | "reader_page_content" if v["tabId"].is_string() => {
+            let mut bank = state
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Documents unavailable"))?;
+            let e = Engine::new(&state.dll)?;
+            documents::handle(bank.session_mut(field(&v, "tabId")?)?, &e, &v)?
+                .context("Unknown document request")?
+        }
         "tab_state" => {
             let bank = state
                 .session
@@ -410,7 +443,11 @@ fn execute(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Value> {
                 Ok(())
             })?;
             update_recovery_after_save(state, session);
-            json!({"snapshot":bank.snapshot(),"path":result["path"]})
+            let gid = field(&result,"groupId").or_else(|_|field(&v,"groupId")).unwrap_or(&session.document.active_group);
+            let mark = recent::remember(&state.recovery.with_file_name("recent.json"),session,gid);
+            let mut response=json!({"snapshot":bank.snapshot(),"path":result["path"]});
+            match mark { Ok(mark)=>response["recent"]=mark, Err(error)=>response["historyError"]=json!(error.to_string()) }
+            response
         }
         _ => execute_active(state, app, v.clone())?,
     };
@@ -1069,6 +1106,29 @@ fn execute_active(state: &State, app: &tauri::AppHandle, v: Value) -> Result<Val
             let gid = field(&v, "id")?;
             s.project.groups.retain(|g| g.id != gid);
         }
+        "add_highlights" => {
+            use pdf_toolkit_core::highlight::{Color, Highlight};
+            #[derive(serde::Deserialize)]
+            struct Selection {page:String, quads:Vec<[f32;8]>}
+            let selections:Vec<Selection>=serde_json::from_value(v["selections"].clone())?;
+            let group=s.project.groups.iter_mut().find(|g|Some(g.id.as_str())==v["group"].as_str()).context("Missing highlight group")?;
+            anyhow::ensure!(!selections.is_empty() && selections.len()<=group.pages.len(),"Invalid highlight selection");
+            // Validate every page before recording this multi-page operation.
+            let mut additions=Vec::new();
+            for selection in selections {
+                let index=group.pages.iter().position(|p|p.id==selection.page && !p.copy_restricted).context("Text selection is unavailable")?;
+                let highlight=Highlight{id:model::id(),color:Color::Yellow,quads:selection.quads};
+                highlight.validate()?;
+                additions.push((index,highlight));
+            }
+            for (index,highlight) in additions {group.pages[index].highlights.push(highlight);}
+        }
+        "change_highlight" => {
+            let color:Option<pdf_toolkit_core::highlight::Color>=serde_json::from_value(v["color"].clone())?;
+            let page=s.project.groups.iter_mut().flat_map(|g| &mut g.pages).find(|p|Some(p.id.as_str())==v["page"].as_str()).context("Missing page")?;
+            let index=page.highlights.iter().position(|h|Some(h.id.as_str())==v["id"].as_str()).context("Missing highlight")?;
+            if let Some(color)=color {page.highlights[index].color=color;} else {page.highlights.remove(index);}
+        }
         "comment" => {
             let mut c: Comment = serde_json::from_value(v["comment"].clone())?;
             pdf_toolkit_core::pdf::comment_image(&c)?;
@@ -1135,7 +1195,10 @@ async fn dispatch(
     request: Value,
 ) -> std::result::Result<Value, ApiError> {
     let state = state.inner().clone();
-    if state.busy.swap(true, Ordering::SeqCst) {
+    static PRINT_BUSY: AtomicBool = AtomicBool::new(false);
+    let printing = request["op"] == "print_document";
+    let busy = if printing { &PRINT_BUSY } else { &state.busy };
+    if busy.swap(true, Ordering::SeqCst) {
         return Err(ApiError {
             code: "busy".into(),
             message: if request["locale"] == "en" {
@@ -1146,14 +1209,14 @@ async fn dispatch(
             .into(),
         });
     }
-    state.cancel.store(false, Ordering::SeqCst);
+    if !printing { state.cancel.store(false, Ordering::SeqCst); }
     let inner = state.clone();
     let english = request["locale"] == "en";
     let result = tauri::async_runtime::spawn_blocking(move || {
         pdf_toolkit_core::i18n::with_locale(english, || execute(&inner, &app, request))
     })
     .await;
-    state.busy.store(false, Ordering::SeqCst);
+    busy.store(false, Ordering::SeqCst);
     result
         .map_err(|_| ApiError {
             code: "worker_failed".into(),
@@ -1244,6 +1307,7 @@ fn main() {
             let state = Arc::new(State {
                 activations:Mutex::new(Default::default()),
                 inbox: Mutex::new(Default::default()),
+                print_setup: Mutex::new(None),
                 session: Mutex::new(tabs::Tabs::new(data.join("recovery.pdftk"))),
                 cancel: AtomicBool::new(false),
                 busy: AtomicBool::new(false),

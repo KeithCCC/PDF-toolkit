@@ -61,7 +61,7 @@ function mock(language,office) {
       project:{groups:d.groups},names:{long:'Synthetic',short:'Synthetic 2'},canUndo:!!d.undo.length,
       canRedo:!!d.redo.length,dirty:d.dirty,dirtyGroups:d.dirty?[d.active_group]:[]};
   };
-  window.viewerTest={office,search:[],operations:[],picker:null};
+  window.viewerTest={office,search:[],operations:[],renders:[],picker:null};
   window.isTauri=true;
   window.__TAURI_INTERNALS__={
     metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},
@@ -84,7 +84,8 @@ function mock(language,office) {
         case 'set_mode':d.mode=request.mode;d.active_group=request.groupId??d.active_group;return snapshot();
         case 'active_document':d.active_group=request.groupId;return snapshot();
         case 'switch_tab':tab=request.tabId;return snapshot();
-        case 'render_document_page':return bitmap('white');
+        case 'render_document_page':window.viewerTest.renders.push(request);return bitmap('white');
+        case 'document_outline':return [{name:null,items:[{title:'Chapter',target:{pageId:'p95',point:null},children:[{title:'Section',target:{pageId:'p1',point:[.1,.4]},children:[]}]}]}];
         case 'thumbnail':return bitmap(page.text_edits.boxes.length?'red':'white');
         case 'reader_page_content':return request.index===0?{
           glyphs:[...'日本語'].map((text,i)=>({text,rect:[.1+i*.038,.1,.038,.04],angle:0})),
@@ -193,6 +194,7 @@ try{
   await click('.reader-page-link');
   await wait(`${pageValue}===2`);
   assert.equal(await evaluate("document.querySelector('.reader-thumbnails').hidden"),true);
+  assert.equal(await evaluate("viewerTest.renders.filter(request=>request.width===192).length"),0);
   await click('#toggle-reader-nav');
   await evaluate("const p=document.querySelector('#reader-page');p.value=96;p.dispatchEvent(new Event('change'));void 0");
   await wait(`${pageValue}===96`);
@@ -201,6 +203,17 @@ try{
     const active=document.querySelector('[aria-current=page]').getBoundingClientRect();
     return nav.width>0 && active.top>=nav.top && active.bottom<=nav.bottom;
   })()`));
+  await wait('document.querySelector(\'[data-reader-go="95"] img\')?.naturalWidth>0');
+  assert.ok(await evaluate("viewerTest.renders.filter(request=>request.width===192).length<24"));
+  await click('#reader-outline-tab');
+  await wait("document.querySelector('#reader-outline li li button')?.textContent==='Section'");
+  await evaluate("document.querySelector('#reader-outline li li button').focus()");
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await wait(`${pageValue}===2 && document.activeElement.getAttribute('aria-current')==='location'`);
+  await click('#reader-pages-tab');
+  await click('[data-reader-go="95"]');
+  await wait(`${pageValue}===96`);
   await key('f','KeyF',70,2);
   await evaluate("const q=document.querySelector('#reader-search-query');q.value='Koharu';q.dispatchEvent(new Event('input'));void 0");
   await key('Enter','Enter',13);

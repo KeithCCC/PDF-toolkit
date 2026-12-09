@@ -5,6 +5,65 @@ fn engine() -> Engine {
     )
     .unwrap()
 }
+
+#[test]
+fn outline_follows_working_pages_and_keeps_unavailable_children() {
+    use lopdf::{dictionary, Document, Object};
+    let e = engine();
+    let mut doc = Document::load_mem(&e.sample().unwrap()).unwrap();
+    let original = doc.get_pages();
+    let outline = doc.new_object_id();
+    let chapter = doc.new_object_id();
+    let section = doc.new_object_id();
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_dictionary_mut(root)
+        .unwrap()
+        .set("Outlines", outline);
+    doc.objects.insert(
+        outline,
+        dictionary! {
+            "Type"=>"Outlines", "First"=>chapter, "Last"=>chapter, "Count"=>2,
+        }
+        .into(),
+    );
+    doc.objects.insert(
+        chapter,
+        dictionary! {
+            "Title"=>Object::string_literal("Chapter"), "Parent"=>outline,
+            "First"=>section, "Last"=>section, "Count"=>1,
+            "Dest"=>vec![original[&1].into(), Object::Name(b"Fit".to_vec())],
+        }
+        .into(),
+    );
+    doc.objects.insert(section, dictionary! {
+        "Title"=>Object::string_literal("Section"), "Parent"=>chapter,
+        "A"=>dictionary! {
+            "S"=>"GoTo", "D"=>vec![original[&2].into(), Object::Name(b"XYZ".to_vec()), 50.into(), 300.into(), Object::Null],
+        },
+    }.into());
+    let mut raw = vec![];
+    doc.save_to(&mut raw).unwrap();
+    let (source, pages) = e.import(&raw, None, "s").unwrap();
+    let mut duplicate = pages[1].clone();
+    duplicate.id = "first-copy".into();
+    duplicate.rotation = 90;
+    let entries = e
+        .reader_outline(&source, None, [&duplicate, &pages[1], &pages[0]])
+        .unwrap();
+    let chapter = &entries[0];
+    assert_eq!(chapter.title, "Chapter");
+    assert_eq!(chapter.target.as_ref().unwrap().page_id, pages[0].id);
+    assert_eq!(chapter.children[0].title, "Section");
+    let target = chapter.children[0].target.as_ref().unwrap();
+    assert_eq!(target.page_id, duplicate.id);
+    let [x, y] = target.point.unwrap();
+    // A clockwise page rotation puts the /XYZ point in the upper half.
+    assert!((x - 300. / 595.).abs() < 0.01);
+    assert!((y - 50. / 420.).abs() < 0.01);
+
+    let after_delete = e.reader_outline(&source, None, [&pages[0]]).unwrap();
+    assert!(after_delete[0].children[0].target.is_none());
+}
 #[test]
 fn viewing_keeps_original_structure_and_does_not_require_edit_import() {
     let e = engine();
@@ -102,6 +161,17 @@ fn reading_interactions_use_real_text_and_pdf_destinations() {
             pages.get(index as usize).map(|page| page.rotation)
         })
         .unwrap();
+    assert_eq!(
+        links.web.iter().map(|a| a.url.as_str()).collect::<Vec<_>>(),
+        [
+            "http://127.0.0.1:39274/koharu-link-test",
+            "https://example.org/koharu"
+        ]
+    );
+    let rotated = e.reader_links(raw, None, &pages[1], |_| None).unwrap();
+    assert_eq!(rotated.web[0].url, "https://example.org/rotated");
+    assert!(rotated.web[0].rect.iter().all(|x| (0.0..=1.0).contains(x)));
+    let links = links.internal;
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].page_index, 1);
     assert!((0.1..0.9).contains(&links[0].x));

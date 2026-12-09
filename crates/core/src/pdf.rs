@@ -35,13 +35,56 @@ pub struct ReaderLink {
     pub y: f32,
 }
 
+#[derive(Default)]
+pub struct ReaderLinks {
+    pub internal: Vec<ReaderLink>,
+    pub web: Vec<ReaderWebLink>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderWebLink {
+    pub rect: [f32; 4],
+    pub link_id: usize,
+    pub url: String,
+}
+
+pub fn web_url(value: &str) -> Option<String> {
+    let (scheme, rest) = value.split_once("://")?;
+    if !["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s))
+        || rest.is_empty() || rest.starts_with('/') || value.len() > 8192
+        || value.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return None;
+    }
+    let url = url::Url::parse(value).ok()?;
+    url.host_str()?;
+    Some(url.into())
+}
+
 #[derive(serde::Serialize)]
 pub struct ReaderGlyph {
     text: char,
+    pdf_bounds: Option<[f32; 4]>,
     rect: Option<[f32; 4]>,
     angle: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct OutlineItem<T> {
+    pub title: String,
+    pub target: Option<T>,
+    pub children: Vec<OutlineItem<T>>,
+}
+
+pub type ReaderOutlineItem = OutlineItem<ReaderOutlineTarget>;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderOutlineTarget {
+    pub page_id: String,
+    pub point: Option<[f32; 2]>,
 }
 
 const READER_EXTENT: i32 = 10_000;
@@ -61,6 +104,21 @@ fn reader_rect(page: &PdfPage, bounds: PdfRect) -> Option<[f32; 4]> {
     let (left, top) = (x1.min(x2).max(0.), y1.min(y2).max(0.));
     let (right, bottom) = (x1.max(x2).min(1.), y1.max(y2).min(1.));
     (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
+
+fn print_permission(doc: &PdfDocument, bytes: &[u8]) -> crate::document::PrintPermission {
+    use crate::document::PrintPermission::*;
+    let p = doc.permissions();
+    match (p.can_print_high_quality(), p.can_print_only_low_quality()) {
+        (Ok(true), _) => Normal,
+        (_, Ok(true)) => Low,
+        (Ok(false), Ok(false)) => Denied,
+        _ => match Document::load_mem(bytes).ok().and_then(|d| permission_bits(&d)) {
+            Some(bits) if bits & 4 != 0 && bits & 2048 != 0 => Normal,
+            Some(bits) if bits & 4 != 0 => Low,
+            _ => Denied,
+        },
+    }
 }
 
 fn permission_bits(doc: &Document) -> Option<u32> {
@@ -83,7 +141,176 @@ fn render_rotation(degrees: i32) -> PdfPageRenderRotation {
     }
 }
 
+struct BookmarkDestination {
+    index: u16,
+    x: Option<PdfPoints>,
+    y: Option<PdfPoints>,
+}
+
+fn bookmark_destination(bookmark: &PdfBookmark) -> Option<BookmarkDestination> {
+    use PdfDestinationViewSettings::*;
+    if bookmark
+        .action()
+        .is_some_and(|action| action.as_local_destination_action().is_none())
+    {
+        return None;
+    }
+    let destination = bookmark.destination()?;
+    let index = u16::try_from(destination.page_index().ok()?).ok()?;
+    let (x, y) = match destination.view_settings().unwrap_or(Unknown) {
+        SpecificCoordinatesAndZoom(x, y, _) => (x, y),
+        FitPageHorizontallyToWindow(y) | FitBoundsHorizontallyToWindow(y) => (None, y),
+        FitPageVerticallyToWindow(x) | FitBoundsVerticallyToWindow(x) => (x, None),
+        FitPageToRectangle(rect) => (Some(rect.left()), Some(rect.top())),
+        _ => (None, None),
+    };
+    let finite = |value: &PdfPoints| value.value.is_finite();
+    Some(BookmarkDestination {
+        index,
+        x: x.filter(finite),
+        y: y.filter(finite),
+    })
+}
+
+fn outline_target(
+    document: &PdfDocument,
+    bookmark: &PdfBookmark,
+    pages: &HashMap<u16, &Page>,
+) -> Option<ReaderOutlineTarget> {
+    let BookmarkDestination { index, x, y } = bookmark_destination(bookmark)?;
+    let item = pages.get(&index)?;
+    let point = if x.is_none() && y.is_none() {
+        None
+    } else {
+        let mut page = document.pages().get(index.into()).ok()?;
+        let rotation = render_rotation(item.rotation);
+        if page.rotation().ok()? != rotation {
+            page.set_rotation(rotation);
+        }
+        let boxes = page.boundaries();
+        let crop = boxes.crop().or_else(|_| boxes.media()).ok()?.bounds;
+        let (x, y) = reader_point(&page, x.unwrap_or(crop.left()), y.unwrap_or(crop.top())).ok()?;
+        Some([x.clamp(0., 1.), y.clamp(0., 1.)])
+    };
+    Some(ReaderOutlineTarget {
+        page_id: item.id.clone(),
+        point,
+    })
+}
+
+fn outline_items<'a, T>(
+    mut next: Option<PdfBookmark<'a>>,
+    target: &impl Fn(&PdfBookmark<'a>) -> Option<T>,
+    seen: &mut std::collections::HashSet<PdfBookmark<'a>>,
+    depth: usize,
+) -> Vec<OutlineItem<T>> {
+    let mut items = Vec::new();
+    // Bound tree depth for the JSON serializer and stop following corrupt cycles.
+    while let Some(bookmark) = next {
+        if depth == 48 || seen.len() == 10_000 || !seen.insert(bookmark.clone()) {
+            break;
+        }
+        next = bookmark.next_sibling();
+        items.push(OutlineItem {
+            title: bookmark.title().unwrap_or_default(),
+            target: target(&bookmark),
+            children: outline_items(bookmark.first_child(), target, seen, depth + 1),
+        });
+    }
+    items
+}
+
+fn attach_outline(
+    document: &mut Document,
+    parent: lopdf::ObjectId,
+    parent_dict: &mut lopdf::Dictionary,
+    entries: &[OutlineItem<BookmarkDestination>],
+    page_ids: &[lopdf::ObjectId],
+) {
+    let ids: Vec<_> = entries.iter().map(|_| document.new_object_id()).collect();
+    let (Some(first), Some(last)) = (ids.first(), ids.last()) else {
+        return;
+    };
+    let mut count = ids.len() as i64;
+    for (index, (id, entry)) in ids.iter().zip(entries).enumerate() {
+        let mut node = dictionary! {"Title"=>lopdf::text_string(&entry.title), "Parent"=>parent};
+        if index > 0 {
+            node.set("Prev", ids[index - 1]);
+        }
+        if let Some(next) = ids.get(index + 1) {
+            node.set("Next", *next);
+        }
+        if let Some(target) = &entry.target {
+            if let Some(page) = page_ids.get(usize::from(target.index)) {
+                let mut dest = vec![Object::Reference(*page)];
+                if target.x.is_some() || target.y.is_some() {
+                    let coordinate = |value: Option<PdfPoints>| {
+                        value.map_or(Object::Null, |points| Object::Real(points.value))
+                    };
+                    dest.extend([
+                        Object::Name(b"XYZ".to_vec()),
+                        coordinate(target.x),
+                        coordinate(target.y),
+                        Object::Null,
+                    ]);
+                } else {
+                    dest.push(Object::Name(b"Fit".to_vec()));
+                }
+                node.set("Dest", dest);
+            }
+        }
+        attach_outline(document, *id, &mut node, &entry.children, page_ids);
+        count += node.get(b"Count").and_then(Object::as_i64).unwrap_or(0);
+        document.objects.insert(*id, node.into());
+    }
+    parent_dict.set("First", *first);
+    parent_dict.set("Last", *last);
+    parent_dict.set("Count", count);
+}
+
 impl Engine {
+    pub fn reader_outline<'a>(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        working_pages: impl IntoIterator<Item = &'a Page>,
+    ) -> Result<Vec<ReaderOutlineItem>> {
+        let _guard = operation_lock()?;
+        let document = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        let mut pages = HashMap::new();
+        for page in working_pages {
+            pages.entry(page.index).or_insert(page);
+        }
+        Ok(outline_items(
+            document.bookmarks().root(),
+            &|bookmark| outline_target(&document, bookmark, &pages),
+            &mut Default::default(),
+            0,
+        ))
+    }
+
+    pub fn highlight_targets(
+        &self,
+        bytes: &[u8],
+        password: Option<&str>,
+        item: &Page,
+    ) -> Result<Vec<(String, Vec<[f32; 4]>)>> {
+        if item.highlights.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _guard = operation_lock()?;
+        let document = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        let mut page = document.pages().get(item.index as i32)?;
+        page.set_rotation(render_rotation(item.rotation));
+        Ok(item.highlights.iter().map(|highlight| {
+            let rects = highlight.quads.iter().filter_map(|quad| {
+                let [left, bottom, right, top] = crate::highlight::bounds(std::slice::from_ref(quad));
+                reader_rect(&page, PdfRect::new_from_values(bottom, left, top, right))
+            }).collect();
+            (highlight.id.clone(), rects)
+        }).collect())
+    }
+
     pub fn reader_glyphs(
         &self,
         bytes: &[u8],
@@ -168,17 +395,18 @@ impl Engine {
             if value.is_control() && value != '\n' {
                 continue;
             }
-            let rect = character
+            let bounds = character
                 .loose_bounds()
                 .ok()
-                .or_else(|| character.tight_bounds().ok())
-                .and_then(|bounds| reader_rect(&page, bounds));
+                .or_else(|| character.tight_bounds().ok());
+            let rect = bounds.and_then(|bounds| reader_rect(&page, bounds));
             if rect.is_some()
                 || value == '\n'
                 || (value == ' ' && character.is_generated().unwrap_or(false))
             {
                 glyphs.push(ReaderGlyph {
                     text: value,
+                    pdf_bounds: bounds.map(|r| [r.left().value,r.bottom().value,r.right().value,r.top().value]),
                     rect,
                     angle: item.rotation as f32 - character.angle_degrees().unwrap_or(0.),
                     source: character.text_object().ok().and_then(|obj| {
@@ -204,7 +432,7 @@ impl Engine {
         password: Option<&str>,
         item: &Page,
         target_rotation: impl Fn(u16) -> Option<i32>,
-    ) -> Result<Vec<ReaderLink>> {
+    ) -> Result<ReaderLinks> {
         use PdfDestinationViewSettings::*;
         let _guard = operation_lock()?;
         let document = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
@@ -213,8 +441,14 @@ impl Engine {
         if page.rotation()? != rotation {
             page.set_rotation(rotation);
         }
-        let mut links = Vec::new();
-        for link in page.links().iter() {
+        let mut links = ReaderLinks::default();
+        for (link_id, link) in page.links().iter().enumerate() {
+            if let Some(action) = link.action().and_then(|a|a.as_uri_action()?.uri().ok()) {
+                if let (Some(url), Some(rect)) = (web_url(&action), link.rect().ok().and_then(|r|reader_rect(&page,r))) {
+                    links.web.push(ReaderWebLink {rect, link_id, url});
+                }
+                continue;
+            }
             let Some(destination) = link.destination() else {
                 continue;
             };
@@ -241,7 +475,7 @@ impl Engine {
                 FitPageVerticallyToWindow(x) | FitBoundsVerticallyToWindow(x) => (x, None),
                 FitPageToRectangle(rect) => (Some(rect.left()), Some(rect.top())),
                 _ => {
-                    links.push(ReaderLink {
+                    links.internal.push(ReaderLink {
                         rect,
                         page_index: index,
                         x: 0.,
@@ -251,7 +485,7 @@ impl Engine {
                 }
             };
             let (x, y) = reader_point(&target, x.unwrap_or(crop.left()), y.unwrap_or(crop.top()))?;
-            links.push(ReaderLink {
+            links.internal.push(ReaderLink {
                 rect,
                 page_index: index,
                 x: x.clamp(0., 1.),
@@ -308,7 +542,7 @@ impl Engine {
         let _guard = operation_lock()?;
         let doc = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
         anyhow::ensure!(!doc.pages().is_empty(), "The PDF contains no pages");
-        let parsed = Document::load_mem(bytes)?;
+        let mut parsed = Document::load_mem(bytes)?;
         let protected = !matches!(
             doc.permissions().security_handler_revision(),
             Ok(PdfSecurityHandlerRevision::Unprotected)
@@ -320,11 +554,17 @@ impl Engine {
         };
         let capabilities = DocumentCapabilities {
             view: true,
+            print: Some(print_permission(&doc, bytes)),
             copy_text: allowed(p.can_extract_text_and_graphics(), 16),
             assemble: allowed(p.can_assemble_document(), 1024),
             annotate: allowed(p.can_add_or_modify_text_annotations(), 32),
             modify_text: allowed(p.can_modify_document_content(), 8),
         };
+        if parsed.is_encrypted() {
+            // PDFium has already authenticated. A legacy handler unsupported by
+            // lopdf can still be displayed and imported through PDFium.
+            let _ = parsed.decrypt(password.unwrap_or(""));
+        }
         let page_ids = parsed.get_pages();
         let pages = doc
             .pages()
@@ -335,6 +575,7 @@ impl Engine {
                     width: p.width().value,
                     height: p.height().value,
                     rotation: p.rotation()?.as_degrees() as i32,
+                    highlights: page_ids.get(&(index as u32 + 1)).into_iter().flat_map(|id| annotation_objects(&parsed,*id)).filter_map(|ann| crate::highlight::read(&parsed,&ann)).collect(),
                     has_saved_text_boxes: page_ids
                         .get(&(index as u32 + 1))
                         .and_then(|id| parsed.get_dictionary(*id).ok())
@@ -358,6 +599,18 @@ impl Engine {
             has_forms,
         })
     }
+    pub fn print_raster(&self, bytes: &[u8], password: Option<&str>, index: u16, width: i32) -> Result<(u32, u32, Vec<u8>)> {
+        let _guard = operation_lock()?;
+        let doc = self.pdfium.load_pdf_from_byte_slice(bytes, password)?;
+        let page = doc.pages().get(index as i32)?;
+        let bitmap = page.render_with_config(&PdfRenderConfig::new()
+            .set_target_width(width.clamp(1, 5000)).set_maximum_height(6000)
+            .render_annotations(true).use_print_quality(true))?;
+        let mut image = bitmap.as_image()?.into_rgba8();
+        for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+        Ok((image.width(), image.height(), image.into_raw()))
+    }
+
     pub fn render_document_page(
         &self,
         bytes: &[u8],
@@ -420,6 +673,45 @@ impl Engine {
     ) -> Result<(Vec<u8>, Vec<Page>)> {
         self.import_inner(bytes, password, source, |_, _| Ok(()), false)
     }
+
+    fn copy_source_pages(
+        &self,
+        input: &PdfDocument,
+        check: &impl Fn(usize, usize) -> Result<()>,
+    ) -> Result<Document> {
+        let mut clean = self.pdfium.create_new_pdf()?;
+        let count = input.pages().len();
+        for n in 0..count {
+            check(n as usize, count as usize)?;
+            clean.pages_mut().copy_page_from_document(input, n, n)?;
+        }
+        let mut copied = Document::load_mem(&clean.save_to_bytes()?)?;
+        let outline = outline_items(
+            input.bookmarks().root(),
+            &bookmark_destination,
+            &mut Default::default(),
+            0,
+        );
+        if !outline.is_empty() {
+            // PDFium copies pages, while bookmarks belong to the original catalog.
+            // Recreate local destinations against the new references in source order.
+            let page_ids: Vec<_> = copied.get_pages().into_values().collect();
+            let root = copied.trailer.get(b"Root")?.as_reference()?;
+            let outline_id = copied.new_object_id();
+            let mut outline_root = dictionary! {"Type"=>"Outlines"};
+            attach_outline(
+                &mut copied,
+                outline_id,
+                &mut outline_root,
+                &outline,
+                &page_ids,
+            );
+            copied.objects.insert(outline_id, outline_root.into());
+            copied.get_dictionary_mut(root)?.set("Outlines", outline_id);
+        }
+        Ok(copied)
+    }
+
     fn import_inner(
         &self,
         bytes: &[u8],
@@ -433,6 +725,7 @@ impl Engine {
             .pdfium
             .load_pdf_from_byte_slice(bytes, password)
             .context(crate::i18n::text("r129"))?;
+        let print_permission = Some(print_permission(&input, bytes));
         let copy_restricted = !input
             .permissions()
             .can_extract_text_and_graphics()
@@ -474,22 +767,12 @@ impl Engine {
                 // PDFium authenticates legacy security handlers not decoded by lopdf.
                 // Keep viewing/import compatibility; direct in-place protected saves
                 // are gated separately when document preservation is unproven.
-                let mut clean = self.pdfium.create_new_pdf()?;
-                for n in 0..input.pages().len() {
-                    check(n as usize, input.pages().len() as usize)?;
-                    clean.pages_mut().copy_page_from_document(&input, n, n)?;
-                }
-                Document::load_mem(&clean.save_to_bytes()?)?
+                self.copy_source_pages(&input, &check)?
             }
         };
         if parsed.is_encrypted() && parsed.decrypt(password.unwrap_or("")).is_err() {
             page_copy_fallback = true;
-            let mut clean = self.pdfium.create_new_pdf()?;
-            for n in 0..input.pages().len() {
-                check(n as usize, input.pages().len() as usize)?;
-                clean.pages_mut().copy_page_from_document(&input, n, n)?;
-            }
-            parsed = Document::load_mem(&clean.save_to_bytes()?)?;
+            parsed = self.copy_source_pages(&input, &check)?;
         }
         if page_copy_fallback {
             let root = parsed.trailer.get(b"Root")?.as_reference()?;
@@ -504,15 +787,22 @@ impl Engine {
             "This PDF can be viewed, but its editable structure could not be preserved"
         );
         let mut pages = vec![];
+        let mut retired = crate::highlight::RetiredObjects::default();
         for (i, page_id) in page_ids.iter().enumerate() {
             check(i, page_ids.len())?;
             let mut page = input.pages().get(i as i32)?;
             let rotation = page.rotation()?.as_degrees() as i32;
             page.set_rotation(PdfPageRenderRotation::None);
             let mut comments = vec![];
+            let mut highlights = vec![];
             let anns = annotation_objects(&parsed, *page_id);
             let mut keep = vec![];
             for ann in anns {
+                if let Some(h) = crate::highlight::read(&parsed, &ann) {
+                    retired.record(&parsed, &ann);
+                    highlights.push(h);
+                    continue;
+                }
                 let dict = resolve(&parsed, &ann).and_then(|o| o.as_dict().ok());
                 if let Some(raw) = dict
                     .and_then(|d| d.get(b"PDFToolkit").ok())
@@ -539,12 +829,15 @@ impl Engine {
                 width: page.width().value,
                 height: page.height().value,
                 rotation,
+                highlights,
                 copy_restricted,
+                print_permission,
                 comments,
                 text_edits: Default::default(),
             });
         }
         let mut output = vec![];
+        retired.remove_unreferenced(&mut parsed);
         parsed.save_to(&mut output)?;
         Ok((output, pages))
     }
@@ -570,6 +863,7 @@ impl Engine {
         );
         let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
         let mut kids = vec![];
+        let mut retired = crate::highlight::RetiredObjects::default();
         for p in pages {
             let id = *original
                 .get(&(p.index as u32 + 1))
@@ -596,6 +890,7 @@ impl Engine {
             let page = doc.get_object_mut(id)?.as_dict_mut()?;
             page.set("Parent", root);
             page.set("Rotate", p.rotation);
+            crate::highlight::write(&mut doc, id, &p.highlights, &mut retired)?;
             for comment in &p.comments {
                 add_comment(&mut doc, id, p, comment)?;
             }
@@ -607,6 +902,7 @@ impl Engine {
                 dictionary! {"Type"=>"Pages","Count"=>pages.len() as i64,"Kids"=>kids},
             ),
         );
+        retired.remove_unreferenced(&mut doc);
         let mut output = vec![];
         doc.compress();
         doc.save_to(&mut output)?;
@@ -650,12 +946,15 @@ impl Engine {
         }
         let mut doc = Document::load_mem(&out.save_to_bytes()?)?;
         let page_ids: Vec<_> = doc.get_pages().values().copied().collect();
+        let mut retired = crate::highlight::RetiredObjects::default();
         for (i, (p, page_id)) in pages.iter().zip(page_ids).enumerate() {
             check(i, pages.len())?;
+            crate::highlight::write(&mut doc, page_id, &p.highlights, &mut retired)?;
             for c in &p.comments {
                 add_comment(&mut doc, page_id, p, c)?;
             }
         }
+        retired.remove_unreferenced(&mut doc);
         doc.compress();
         let mut output = vec![];
         doc.save_to(&mut output)?;
@@ -739,7 +1038,7 @@ fn resolve<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Object> {
         Some(o)
     }
 }
-fn annotation_objects(doc: &Document, page: lopdf::ObjectId) -> Vec<Object> {
+pub(crate) fn annotation_objects(doc: &Document, page: lopdf::ObjectId) -> Vec<Object> {
     doc.get_object(page)
         .ok()
         .and_then(|o| o.as_dict().ok())
@@ -871,4 +1170,63 @@ pub fn was_page_copy_fallback(bytes: &[u8]) -> Result<bool> {
         .ok()
         .and_then(|v| v.as_bool().ok())
         .unwrap_or(false))
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+
+    #[test]
+    fn editable_page_copy_preserves_local_bookmark_positions() {
+        let e = Engine::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/bin/pdfium.dll"),
+        )
+        .unwrap();
+        let mut source =
+            Document::load_mem(include_bytes!("../tests/fixtures/form-links.pdf")).unwrap();
+        let root = source
+            .catalog()
+            .unwrap()
+            .get(b"Outlines")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let leaf = source.get_dictionary(root).unwrap();
+        let parent = leaf.get(b"First").unwrap().as_reference().unwrap();
+        let child = leaf.get(b"Last").unwrap().as_reference().unwrap();
+        source.get_dictionary_mut(root).unwrap().set("Last", parent);
+        let first = source.get_dictionary_mut(parent).unwrap();
+        first.remove(b"Next");
+        first.set("First", child);
+        first.set("Last", child);
+        first.set("Count", 1);
+        let second = source.get_dictionary_mut(child).unwrap();
+        second.remove(b"Prev");
+        second.set("Parent", parent);
+        let page_id = source.get_pages()[&2];
+        let page = source.get_dictionary_mut(page_id).unwrap();
+        page.set(
+            "CropBox",
+            vec![Object::Integer(25), 30.into(), 570.into(), 800.into()],
+        );
+        page.set("Rotate", 90);
+        let mut original = Vec::new();
+        source.save_to(&mut original).unwrap();
+
+        let (_, pages) = e.prepare_editable(&original, None, "synthetic").unwrap();
+        let mut copied = {
+            let _guard = operation_lock().unwrap();
+            let input = e.pdfium.load_pdf_from_byte_slice(&original, None).unwrap();
+            e.copy_source_pages(&input, &|_, _| Ok(())).unwrap()
+        };
+        let mut bytes = Vec::new();
+        copied.save_to(&mut bytes).unwrap();
+        let view = |source: &[u8]| {
+            serde_json::to_value(e.reader_outline(source, None, &pages).unwrap()).unwrap()
+        };
+        let expected = view(&original);
+        assert_eq!(expected[0]["children"][0]["title"], "Second page");
+        assert_eq!(expected[0]["children"][0]["target"]["pageId"], pages[1].id);
+        assert_eq!(view(&bytes), expected);
+    }
 }

@@ -31,7 +31,7 @@ fn output_settings_migrate_from_v1_and_keep_only_protection_flag() {
         .read_to_string(&mut manifest)
         .unwrap();
     let value: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(value["version"], 4);
+    assert_eq!(value["version"], 5);
     assert!(!manifest.contains("password"));
     assert!(
         storage::load(&path).unwrap().0.groups[0]
@@ -62,6 +62,8 @@ fn project_contains_input_bytes_and_roundtrips() {
                 height: 20.,
                 rotation: 90,
                 copy_restricted: false,
+                print_permission: None,
+                highlights: vec![],
                 comments: vec![],
                 text_edits: Default::default(),
             }],

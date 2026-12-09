@@ -33,7 +33,8 @@ const lineOrigins=()=>evaluate(`(()=>{
  const r=document.querySelector('.text-page').getBoundingClientRect();
  return [...document.querySelectorAll('.inline-frame svg text')].filter(t=>t.textContent).map(t=>{
    const p=new DOMPoint(t.x.baseVal[0].value,t.y.baseVal[0].value).matrixTransform(t.getScreenCTM());
-   return {text:t.textContent,x:(p.x-r.left)*595/r.width,y:(p.y-r.top)*842/r.height};
+   // Page 1 was turned 90 degrees clockwise. Compare with unrotated PDF coordinates.
+   return {text:t.textContent,x:(p.y-r.top)*595/r.height,y:(r.right-p.x)*842/r.width};
  });
 })()`);
 const screenshot=async name=>{const shot=await send('Page.captureScreenshot',{format:'png'});writeFileSync(path.join(output,name),Buffer.from(shot.data,'base64'));};

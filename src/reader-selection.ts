@@ -1,6 +1,8 @@
 import {contextKey,openContextMenu} from './context-menu';
 import {f} from './feature-text';
 
+import {manageHighlight,selectionHighlights,type HighlightActions} from './reader-highlights';
+
 export type SelectedText={source:string;objectText:string;start:number;end:number};
 type Point={x:number;y:number};
 const layerAt=(node:Node)=>(node instanceof Element?node:node.parentElement)?.closest<HTMLElement>('.reader-page-content');
@@ -41,7 +43,7 @@ function plainText(range:Range) {
 }
 
 export function bindReaderSelection(scroll:HTMLElement,canCopy:boolean,
-  edit:((index:number,target:SelectedText)=>void)|undefined,onError:(error:unknown)=>void) {
+  edit:((index:number,target:SelectedText)=>void)|undefined,onError:(error:unknown)=>void, highlights?:HighlightActions) {
   const listeners=new AbortController();
   const options={signal:listeners.signal};
   let displayed:Range|undefined;
@@ -72,6 +74,10 @@ export function bindReaderSelection(scroll:HTMLElement,canCopy:boolean,
       else onError(f('copyFailed'));
     }}];
     const layer=layerAt(range.startContainer)!;
+    if(highlights){
+      const selections=selectionHighlights(scroll,selected);
+      if(selections.length)commands.push({id:'highlight-selection',label:f('highlight'),run:()=>highlights.add(selections)});
+    }
     const target=edit && editTarget(range,layer);
     const index=Number(layer.closest<HTMLElement>('.reader-paper')?.dataset.readerPage);
     if(edit && target && Number.isInteger(index))commands.push({
@@ -82,6 +88,7 @@ export function bindReaderSelection(scroll:HTMLElement,canCopy:boolean,
     return true;
   }
 
+  if(highlights)scroll.addEventListener('click',event=>manageHighlight(scroll,event,highlights),options);
   scroll.addEventListener('pointerup',e=>{
     if(e.button===0)show(false,{x:e.clientX,y:e.clientY});
   },options);

@@ -77,10 +77,10 @@ try {
   await send('Input.insertText', {text: '東洋'});
   await key('Enter', 'Enter', 13);
   await waitFor("document.querySelector('#reader-search-status').textContent === '1 / 6'");
-  assert.equal(await evaluate("document.querySelector('.reader-search-highlight')?.parentElement.dataset.readerPage"), '0');
+  assert.equal(await evaluate("document.querySelector('.reader-search-highlight')?.closest('[data-reader-page]').dataset.readerPage"), '0');
   await key('Enter', 'Enter', 13);
   await waitFor("document.querySelector('#reader-search-status').textContent === '2 / 6'");
-  assert.equal(await evaluate("document.querySelector('.reader-search-highlight')?.parentElement.dataset.readerPage"), '2');
+  assert.equal(await evaluate("document.querySelector('.reader-search-highlight')?.closest('[data-reader-page]').dataset.readerPage"), '2');
   if (process.argv.includes('--synthetic')) {
     const marker = await evaluate(`(() => {
       const {left, top, width, height} = document.querySelector('.reader-search-highlight').style;
@@ -95,7 +95,7 @@ try {
   await waitFor("document.querySelector('#reader-search-status').textContent === '1 / 6'");
   await key('F3', 'F3', 114, 8);
   await waitFor("document.querySelector('#reader-search-status').textContent === '6 / 6'");
-  assert.equal(await evaluate("document.querySelector('.reader-search-highlight')?.parentElement.dataset.readerPage"), '3');
+  assert.equal(await evaluate("document.querySelector('.reader-search-highlight')?.closest('[data-reader-page]').dataset.readerPage"), '3');
   await key('Escape', 'Escape', 27);
   assert.equal(await evaluate("document.querySelector('#reader-search').hidden"), true);
   assert.equal(await evaluate("document.querySelectorAll('.reader-search-highlight').length"), 0);
@@ -108,6 +108,15 @@ try {
   if (process.argv.includes('--synthetic')) {
     await copyJapaneseText(0);
     await copyJapaneseText(2);
+    // Turn the already-rotated page upright and select its text again.
+    const turnThirdPage=delta=>evaluate(`(() => {
+      const page=document.querySelector('#reader-page');
+      page.value='3';page.dispatchEvent(new Event('change'));
+      document.querySelector('#reader-controls-host [data-rotate="${delta}"]').click();
+    })()`);
+    await turnThirdPage(-90);
+    await copyJapaneseText(2);
+    await turnThirdPage(90);
     console.log('Japanese text selected with the pointer and copied on normal and rotated cropped pages');
   }
   console.log('Japanese reader search found 6 matches and navigated among pages 1, 3 and 4');

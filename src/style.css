@@ -792,8 +792,23 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .reader-controls input {width:65px;padding:6px}
 .reader-controls select {padding:7px}
 .reader-layout {display:flex;min-height:0;flex:1}
-.reader-thumbnails {width:58px;flex-shrink:0;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;border-right:1px solid var(--border)}
-.reader-thumbnails button {min-height:48px;background:var(--bar-bg)}
+.reader-thumbnails {width:clamp(134px,16vw,190px);flex-shrink:0;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--bar-bg)}
+.reader-navigation-modes {display:flex;flex-shrink:0;gap:4px;padding:6px;border-bottom:1px solid var(--border)}
+.reader-navigation-modes button {flex:1;min-width:0;padding:4px 2px;font-size:11px}
+.reader-navigation-modes button[aria-pressed="true"] {background:var(--active-bg);border-color:var(--accent)}
+.reader-nav-list {position:relative;min-height:0;overflow:auto;flex:1;padding:6px;overscroll-behavior:contain}
+.reader-nav-list[hidden] {display:none}
+#reader-pages {display:flex;flex-direction:column;gap:4px}
+#reader-pages[hidden] {display:none}
+.reader-thumbnail {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;flex:0 0 106px;min-height:0;width:100%;padding:4px;font-size:11px}
+.reader-thumbnail-box {position:relative;container-type:size;display:block;flex:none;width:54px;height:78px;background:white;box-shadow:0 1px 4px #0003}
+.reader-thumbnail-box img {display:block;width:100%;height:100%;object-fit:contain;user-select:none}
+#reader-outline :is(h2,p) {margin:4px 2px 8px;font-size:12px;overflow-wrap:anywhere}
+#reader-outline ul {margin:0;padding-inline-start:10px;list-style:none;border-inline-start:1px solid var(--border)}
+#reader-outline > ul {padding-inline-start:0;border:0}
+#reader-outline li {min-width:0}
+#reader-outline button {display:block;width:100%;padding:5px;text-align:start;white-space:normal;overflow-wrap:anywhere;font-size:12px}
+#reader-outline button[aria-current="location"] {background:var(--active-bg);border-color:var(--accent)}
 .reader-scroll {overflow:auto;flex:1;min-width:0;padding:24px;overscroll-behavior:contain}
 .reader-paper {position:relative;background:white;color:#666;box-shadow:0 2px 8px #0002;margin:0 auto 24px;flex-shrink:0;min-width:100px}
 .reader-paper img {position:absolute;inset:0;width:100%;height:100%;object-fit:contain;user-select:none}
@@ -801,7 +816,13 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .reader-paper.render-error {border:2px solid #c33}
 .text-editor-layout {display:grid;grid-template-columns:minmax(350px,1fr) 285px;gap:18px;height:min(62vh,560px);max-height:calc(90vh - 210px);min-height:300px}
 .text-page-scroll {overflow:auto;background:var(--active-bg);padding:16px;min-width:0}
-.text-page {position:relative;width:100%;background:white;box-shadow:0 2px 8px #0002}
+.text-page-frame {width:100%;position:relative;container-type:size;background:white;box-shadow:0 2px 8px #0002}
+.reader-paper,.text-page-frame {overflow:clip}
+.rotation-surface {position:absolute;top:50%;left:50%}
+.reader-surface {container-type:size}
+.reader-paper figcaption {z-index:3}
+.text-mode-toolbar [data-rotate] {padding:5px}
+.text-mode-toolbar [data-rotate] svg {width:18px;height:18px}
 .text-page>img {display:block;width:100%;height:100%;pointer-events:none;user-select:none}
 #text-regions {position:absolute;inset:0}
 .text-page {cursor:text}
@@ -913,8 +934,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .app-shell[data-mode="edit"] .workspace {grid-template-columns:180px minmax(0,1fr)}
 #sidebar {padding:8px}
 .reader-layout {min-width:0}
-.reader-thumbnails {width:44px;padding:5px 4px;gap:4px}
-.reader-thumbnails button {min-height:32px;padding:5px 1px;font-size:11px;border-radius:5px;flex-shrink:0}
 .reader-thumbnails[hidden] {display:none}
 .reader-thumbnails button[aria-current="page"] {background:var(--active-bg);border-color:var(--accent)}
 .reader-scroll {position:relative;padding:16px;overflow-anchor:none;scrollbar-gutter:stable}
@@ -1008,6 +1027,13 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 .reader-paper figcaption { user-select: none; pointer-events: none; }
 .reader-page-content { position: absolute; z-index: 2; inset: 0; color: transparent; pointer-events: none; white-space: pre-wrap; }
 .reader-glyph { position: absolute; z-index: 1; line-height: 1; cursor: text; pointer-events: auto; user-select: text; }
+.reader-highlight-hit { position:absolute; min-width:0; padding:0; opacity:0; pointer-events:none; }
+.reader-highlight-hit:focus-visible { opacity:1; background:transparent; outline:2px solid #347cda; }
+.recent-row {display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-block:.35rem}
+.recent-row button:first-child {display:grid;min-width:0;flex:1;text-align:start}
+.recent-row small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.recent-list {max-height:55vh;overflow:auto}
+.reader-link-status:not(:empty) {position:absolute;bottom:6px;inset-inline-start:8px;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;z-index:4;background:var(--pane-bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:2px 6px;pointer-events:none}
 .reader-glyph::selection { background: #347cda66; color: transparent; }
 .reader-page-link { position: absolute; min-width: 0; padding: 0; border-radius: 0; opacity: 0; pointer-events: auto; }
 .reader-page-link:focus-visible { z-index: 2; opacity: 1; background: #347cda22; }
@@ -1033,3 +1059,13 @@ button:focus-visible, select:focus-visible, input:focus-visible, .page-card:focu
 @media (max-width: 380px) {
   .mode-switch svg {display:none}
 }
+
+#print-settings { width: min(420px, calc(100vw - 32px)); background: var(--pane-bg); color: var(--text); border-color: var(--border); color-scheme: inherit; }
+#print-settings .dialog-title { display: grid; gap: 4px; border-color: var(--border); }
+#print-settings .print-document { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+#print-settings .print-driver-fields { display: flex; gap: 16px; }
+#print-settings .print-driver-fields label { flex: 1; min-width: 0; margin-bottom: 0; }
+#print-settings [hidden], #print-settings .print-error:empty { display: none; }
+#print-settings .print-error { color: var(--text); overflow-wrap: anywhere; }
+
+#print-settings .print-printer-tools { display: flex; flex-wrap: wrap; gap: 8px; }

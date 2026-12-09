@@ -1,14 +1,36 @@
 export type DocumentMode='view'|'edit';
 export type Capabilities={ view: boolean; copy_text: boolean; assemble: boolean; annotate: boolean; modify_text: boolean; };
 export type DocumentState={ mode: DocumentMode; active_group: string; capabilities: Capabilities; outputs: Record<string,{ destination: null|{ canonical_path: string; fingerprint: string ;}; saved_content_digest: string|null ;}>; project_path: string|null ;};
-export type ViewerPosition={ page: number; zoom: number; fit: 'width'|'page'|'custom';anchor?:{index:number;pageId?:string;fx:number;fy:number};};
+export type ViewerPosition={ page: number; zoom: number; fit: 'width'|'page'|'custom';viewRotations?:Map<string,number>;requestedPageId?:string;anchor?:{index:number;pageId?:string;fx:number;fy:number};};
 export function pageDimensions(width: number,height: number,rotation: number) { return rotation%180? { width: height,height: width }:{ width,height }; }
 export function fitScale(page: { width: number; height: number ;},available: { width: number; height: number ;},fit: 'width'|'page') {
   const width=Math.max(100,available.width-48)/page.width;
   return Math.max(0.1,Math.min(5,fit==='width'? width:Math.min(width,Math.max(100,available.height-48)/page.height)));
 }
-export function pagePoint(client: { x: number; y: number ;},rect: { left: number; top: number; width: number; height: number ;},page: { width: number; height: number ;}) {
-  return { x: Math.max(0,Math.min(page.width,(client.x-rect.left)/rect.width*page.width)),y: Math.max(0,Math.min(page.height,(client.y-rect.top)/rect.height*page.height)) };
+type Point = {x:number; y:number};
+export function rotateFraction({x,y}:Point, degrees:number):Point {
+  switch ((degrees % 360 + 360) % 360) {
+    case 90: return {x:1-y, y:x};
+    case 180: return {x:1-x, y:1-y};
+    case 270: return {x:y, y:1-x};
+    default: return {x,y};
+  }
+}
+
+export function localFraction(client:Point, rect:Pick<DOMRect,'left'|'top'|'width'|'height'>, rotation:number) {
+  return rotateFraction({x:(client.x-rect.left)/rect.width, y:(client.y-rect.top)/rect.height}, -rotation);
+}
+
+export function pagePoint(client:Point,rect:Pick<DOMRect,'left'|'top'|'width'|'height'>,page:{width:number;height:number},rotation=0) {
+  const {x,y}=localFraction(client,rect,rotation);
+  return {x:Math.max(0,Math.min(page.width,x*page.width)), y:Math.max(0,Math.min(page.height,y*page.height))};
+}
+
+export function orientSurface(surface:HTMLElement, rotation:number) {
+  const sideways=rotation%180!==0;
+  surface.style.width=sideways?'100cqh':'100%';
+  surface.style.height=sideways?'100cqw':'100%';
+  surface.style.transform=`translate(-50%, -50%) rotate(${rotation}deg)`;
 }
 
 export function currentPageIndex(pages: { top: number; bottom: number ;}[],viewport: { top: number; height: number ;}) {

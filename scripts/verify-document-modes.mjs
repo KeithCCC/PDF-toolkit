@@ -40,12 +40,29 @@ try {
   const original=group.pages.map(p=>p.id),current=original[2];
   await evaluate("const page=document.querySelector('#reader-page');page.value='3';page.dispatchEvent(new Event('change'))");
   await reading(3);
+  const page3='[data-reader-page="2"]';
+  await click('#reader-controls-host [data-rotate="-90"]');
+  await reading(3);
+  assert.ok(await evaluate(`document.querySelector('${page3}').clientHeight > document.querySelector('${page3}').clientWidth`));
+  assert.equal((await state()).dirty,false);
+  assert.equal((await state()).project.groups[0].pages[2].rotation,90);
+  await click('#reader-controls-host [data-rotate="90"]');
+  assert.ok(await evaluate(`document.querySelector('${page3}').clientWidth > document.querySelector('${page3}').clientHeight`));
   await action('edit-text');
   await editor(current);
-  await click('.text-page-scroll');
+  // In the 90-degree view, (70%, 40%) maps to (40%, 30%) on the original page.
+  const point=await evaluate("(()=>{const r=document.querySelector('.text-page').getBoundingClientRect();return {x:r.left+.7*r.width,y:r.top+.4*r.height};})()");
+  for(const type of ['mousePressed','mouseReleased'])
+    await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   await waitFor("!document.querySelector('#text-controls').disabled");
   assert.ok(await evaluate("document.activeElement.matches('.text-page #text-content')"));
+  assert.ok(Math.abs(await evaluate("Number(document.querySelector('#text-x').value)") - group.pages[2].width*.4)<2);
+  assert.ok(Math.abs(await evaluate("Number(document.querySelector('#text-y').value)") - group.pages[2].height*.3)<2);
   await send('Input.insertText',{text:'Three modes'});
+  await click('#dialog [data-rotate="-90"]');
+  await waitFor("document.querySelector('.text-page-frame').clientHeight > document.querySelector('.text-page-frame').clientWidth");
+  assert.equal(await evaluate("document.querySelector('#text-content').value"),'Three modes');
+  assert.equal((await state()).project.groups[0].pages[2].rotation,0);
   await evaluate("document.querySelector('#text-x').value='40';document.querySelector('#text-y').value='75';document.querySelector('#text-width').value='0'");
   await click('#dialog .mode-guide-trigger');
   await waitFor("document.querySelector('#dialog .mode-guide:popover-open')");
@@ -82,7 +99,7 @@ try {
   await key('s','KeyS',83,2);
   await reading(3);
   await waitFor("window.__TAURI_INTERNALS__.invoke('dispatch',{request:{op:'state'}}).then(s=>!s.dirty).catch(()=>false)");
-  await promisify(execFile)('python',['scripts/verify-inline-output.py',group.pages[2].source_path,JSON.stringify(cropLine),'2'],{windowsHide:true});
+  await promisify(execFile)('python',['scripts/verify-inline-output.py',group.pages[2].source_path,JSON.stringify(cropLine),'2','0'],{windowsHide:true});
   await action('edit-text');
   await editor(current);
   await click('#text-organize-mode');

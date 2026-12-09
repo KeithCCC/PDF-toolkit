@@ -34,6 +34,8 @@ pub struct DocumentPageInfo {
     pub rotation: i32,
     #[serde(default)]
     pub has_saved_text_boxes: bool,
+    #[serde(default)]
+    pub highlights: Vec<crate::highlight::Highlight>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocumentInfo {
@@ -43,10 +45,19 @@ pub struct DocumentInfo {
     pub signed: bool,
     pub has_forms: bool,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PrintPermission {
+    Denied,
+    Low,
+    Normal,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocumentCapabilities {
     pub view: bool,
     pub copy_text: bool,
+    #[serde(default)]
+    pub print: Option<PrintPermission>,
     pub assemble: bool,
     pub annotate: bool,
     pub modify_text: bool,
@@ -56,6 +67,7 @@ impl Default for DocumentCapabilities {
         Self {
             view: true,
             copy_text: true,
+            print: None,
             assemble: true,
             annotate: true,
             modify_text: true,
@@ -317,7 +329,8 @@ impl DocumentState {
         let cap = match op {
             "rotate" | "delete" | "transfer" | "extract" | "split" | "merge" | "remove_group"
             | "merge_accept" | "import" | "accept_office" | "sample" => self.capabilities.assemble,
-            "comment" | "delete_comment" => self.capabilities.annotate,
+            "add_highlights" => self.capabilities.annotate && self.capabilities.copy_text,
+            "change_highlight" | "comment" | "delete_comment" => self.capabilities.annotate,
             "upsert_text_box"
             | "delete_text_box"
             | "apply_text_edit"

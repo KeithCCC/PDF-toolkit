@@ -170,7 +170,12 @@ impl Tabs {
                         .as_ref()
                         .is_some_and(|b| b.canonical_path == canonical)
                 })
-                .map(|(gid, _)| gid.clone());
+                .map(|(gid, _)| gid.clone())
+                .or_else(|| {
+                    session.reading_sources.iter()
+                        .find(|(_, source)| source.canonical_path == canonical)
+                        .map(|(gid, _)| gid.clone())
+                });
             let opened = session
                 .opened_file
                 .as_ref()

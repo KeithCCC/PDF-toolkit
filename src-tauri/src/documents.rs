@@ -55,6 +55,8 @@ pub fn open_document(
             },
             rotation: p.rotation,
             copy_restricted: !info.capabilities.copy_text,
+            print_permission: info.capabilities.print,
+            highlights: p.highlights.clone(),
             comments: vec![],
             text_edits: PageTextEdits::default(),
         })
@@ -73,6 +75,9 @@ pub fn open_document(
         },
     };
     let mut next = Session::default();
+    if let Ok(reading_source) = recent::ReadingSource::opened(path, &bytes) {
+        next.reading_sources.insert(group.id.clone(), reading_source);
+    }
     next.document.capabilities = info.capabilities.clone();
     next.document.active_group = group.id.clone();
     next.document.mark_saved(&group, binding)?;
@@ -129,6 +134,11 @@ pub fn set_mode(s: &mut Session, e: &Engine, mode: DocumentMode) -> Result<()> {
     s.document.mode = mode;
     Ok(())
 }
+pub(crate) fn working_page_pdf(e: &Engine, group: &Group, index: usize, sources: &HashMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+    let page = group.pages.get(index).context("Page out of range")?;
+    let pdf = e.export(std::slice::from_ref(page), sources)?;
+    pdf_toolkit_core::decorations::apply_single_page(&pdf, &group.pages, index, &group.pdf_settings.decorations, || Ok(()))
+}
 pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
     let op = field(v, "op")?;
     match op {
@@ -166,6 +176,39 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             s.document.active_group = gid.into();
             Ok(Some(snapshot(s)))
         }
+        "document_outline" => {
+            let gid = field(v, "groupId")?;
+            let group = s
+                .project
+                .groups
+                .iter()
+                .find(|g| g.id == gid)
+                .context("No such document")?;
+            let mut source_indices = std::collections::HashMap::new();
+            let mut sources: Vec<Vec<&model::Page>> = Vec::new();
+            for page in &group.pages {
+                let index = *source_indices.entry(&page.source).or_insert(sources.len());
+                if index == sources.len() {
+                    sources.push(Vec::new());
+                }
+                sources[index].push(page);
+            }
+            let multi_source = sources.len() > 1;
+            let mut sections = Vec::new();
+            for pages in sources {
+                let first = pages[0];
+                let bytes = s.sources.get(&first.source).context("Missing source")?;
+                let password = s.passwords.get(&first.source).map(String::as_str);
+                let name = multi_source.then(|| {
+                    s.names.get(&first.source).unwrap_or(&first.source_name).clone()
+                });
+                let items = e.reader_outline(bytes, password, pages)?;
+                if !items.is_empty() {
+                    sections.push(json!({"name": name, "items": items}));
+                }
+            }
+            Ok(Some(json!(sections)))
+        }
         "render_document_page" => {
             let gid = v["groupId"].as_str().unwrap_or(&s.document.active_group);
             let group = s
@@ -176,6 +219,10 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
                 .context("No active document")?;
             let index = v["index"].as_u64().unwrap_or(0) as usize;
             let p = group.pages.get(index).context("Page out of range")?;
+            anyhow::ensure!(
+                v["pageId"].as_str().is_none_or(|id| id == p.id),
+                "Page changed"
+            );
             let width = v["width"].as_i64().unwrap_or(1000) as i32;
             let png = if !s.edit_initialized {
                 e.render_document_page(
@@ -185,14 +232,7 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
                     width,
                 )?
             } else {
-                let pdf = e.export(std::slice::from_ref(p), &s.sources)?;
-                let pdf = pdf_toolkit_core::decorations::apply_single_page(
-                    &pdf,
-                    &group.pages,
-                    index,
-                    &group.pdf_settings.decorations,
-                    || Ok(()),
-                )?;
+                let pdf = working_page_pdf(e, group, index, &s.sources)?;
                 e.render(&pdf, 0, width, false)?
             };
             Ok(Some(json!(uri(png))))
@@ -218,8 +258,9 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             let links = e
                 .reader_links(source, password, page, |index| {
                     target(index).map(|p| p.rotation)
-                })?
-                .into_iter()
+                })?;
+            let web_links = links.web;
+            let links = links.internal.into_iter()
                 .filter_map(|link| {
                     let page = target(link.page_index)?;
                     Some(json!({"rect":link.rect,"pageId":page.id,"x":link.x,"y":link.y}))
@@ -243,7 +284,8 @@ pub fn handle(s: &mut Session, e: &Engine, v: &Value) -> Result<Option<Value>> {
             } else {
                 Vec::new()
             };
-            Ok(Some(json!({"links":links,"glyphs":glyphs})))
+            let highlights = if s.document.capabilities.annotate { e.highlight_targets(source,password,page)? } else { vec![] };
+            Ok(Some(json!({"links":links,"webLinks":web_links,"glyphs":glyphs,"highlights":highlights})))
         }
         "search_document_pages" => {
             let gid = field(v, "groupId")?;

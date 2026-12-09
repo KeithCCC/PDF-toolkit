@@ -1,9 +1,10 @@
 import {mountPageContent,type ReaderPageContent} from './viewer-content';
 import {bindReaderSelection,type SelectedText} from './reader-selection';
 import {f} from './feature-text';
-import {r,searchLabel} from './reader-labels';
-import {toolbarIcon} from './toolbar-icons';
-import {fitScale,pageDimensions,currentPageIndex,wheelZoom,zoomScrollOffset,resolveAnchorIndex,type ViewerPosition} from './document';
+import {navigationLabel,r,searchLabel} from './reader-labels';
+import {mountReaderNavigation,type OutlineSection} from './reader-navigation';
+import {rotationButtons,toolbarIcon} from './toolbar-icons';
+import {fitScale,pageDimensions,orientSurface,rotateFraction,currentPageIndex,wheelZoom,zoomScrollOffset,resolveAnchorIndex,type ViewerPosition} from './document';
 
 type Page={id:string;width:number;height:number;rotation:number};
 type Anchor={index:number;fx:number;fy:number;vx:number;vy:number};
@@ -13,19 +14,28 @@ export type ReaderSearchState = {
   result?: {query: string; matches: TextMatch[]; active: number; truncated: boolean};
 };
 type SearchBatch = {matches: TextMatch[]; nextPage: number | null};
-type Context={pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;pagerHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;search:ReaderSearchState;revision:string;pageContent:(index:number)=>Promise<ReaderPageContent>;searchPages:(query:string,start:number,end:number)=>Promise<SearchBatch>;onError:(error:unknown)=>void;canCopy:boolean;editSelection?:(index:number,target:SelectedText)=>void};
+import type {HighlightActions} from './reader-highlights';
+
+type Context={positionChanged?:(position:ViewerPosition)=>void;openWeb?:(pageId:string,linkId:number)=>void;highlights?:HighlightActions;pages:Page[];position:ViewerPosition;controlsHost:HTMLElement;pagerHost:HTMLElement;navigationVisible:boolean;renderPage:(index:number,width:number)=>Promise<string>;outline:()=>Promise<OutlineSection[]>;search:ReaderSearchState;revision:string;pageContent:(index:number)=>Promise<ReaderPageContent>;searchPages:(query:string,start:number,end:number)=>Promise<SearchBatch>;onError:(error:unknown)=>void;canCopy:boolean;editSelection?:(index:number,target:SelectedText)=>void};
 
 export function mountViewer(host:HTMLElement,c:Context) {
   let live=true,running=false,generation=0,refreshTimer=0,scrollFrame=0;
   const pending=new Map<number,HTMLElement>();
   const position=c.position;
+  const rotations=position.viewRotations??=new Map<string,number>();
+  const viewRotation=(index:number)=>rotations.get(c.pages[index].id)??0;
+  const dimensionsAt=(index:number)=>{
+    const page=c.pages[index];
+    return pageDimensions(page.width,page.height,page.rotation+viewRotation(index));
+  };
   position.page=Math.min(Math.max(0,position.page),c.pages.length-1);
-  host.innerHTML=`<section class="pdf-viewer"><div class="reader-layout"><nav id="reader-navigation" class="reader-thumbnails" aria-label="${r('page')}">${c.pages.map((_,i)=>`<button data-reader-go="${i}" aria-label="${r('page')} ${i+1}">${i+1}</button>`).join('')}</nav><div class="reader-scroll" tabindex="0" aria-label="PDF"></div></div></section>`;
+  host.innerHTML=`<section class="pdf-viewer"><div class="reader-layout"><nav id="reader-navigation" class="reader-thumbnails" aria-label="${navigationLabel('navigation')}"></nav><div class="reader-scroll" tabindex="0" aria-label="PDF"></div></div></section>`;
   const controls=c.controlsHost;
   controls.innerHTML=`
     <div class="reader-controls">
       <button type="button" id="reader-search-toggle" title="${searchLabel('find')} (Ctrl+F)"
         aria-keyshortcuts="Control+F" aria-controls="reader-search" aria-expanded="${c.search.open}">${toolbarIcon('search')}<span>${searchLabel('submit')}</span></button>
+      ${rotationButtons(true)}
       <button type="button" id="reader-zoom-toggle" popovertarget="reader-zoom-panel" aria-label="${r('zoom')}" title="${r('zoom')}">
         ${toolbarIcon('zoom')}<span id="reader-zoom-value" aria-hidden="true"></span></button>
       <div id="reader-zoom-panel" popover="auto" role="group" aria-label="${r('zoom')}">
@@ -44,6 +54,17 @@ export function mountViewer(host:HTMLElement,c:Context) {
     <button type="button" id="reader-next" aria-label="${f('next')}" title="${f('next')}">${toolbarIcon('next')}</button>
   </div>`;
   const scroll=host.querySelector<HTMLElement>('.reader-scroll')!;
+  const linkStatus=document.createElement('span');
+  linkStatus.className='reader-link-status';
+  scroll.parentElement!.append(linkStatus);
+  const showLink=(event:Event)=>{
+    const el=(event.target as Element)?.closest<HTMLElement>('[data-web-link],.reader-glyph');
+    linkStatus.textContent=el?.title??'';
+  };
+  scroll.addEventListener('pointermove',showLink);
+  scroll.addEventListener('focusin',showLink);
+  scroll.addEventListener('pointerleave',()=>{linkStatus.textContent='';});
+  scroll.addEventListener('focusout',()=>{linkStatus.textContent='';});
   const navigation=host.querySelector<HTMLElement>('.reader-thumbnails')!;
   navigation.hidden=!c.navigationVisible;
   const pageInput=pager.querySelector<HTMLInputElement>('#reader-page')!;
@@ -65,11 +86,18 @@ export function mountViewer(host:HTMLElement,c:Context) {
     zoomPanel.hidePopover();
     zoomButton.focus({preventScroll:true});
   });
-  scroll.innerHTML=c.pages.map((_,i)=>`<figure class="reader-paper" data-reader-page="${i}"><figcaption>${r('page')} ${i+1}</figcaption></figure>`).join('');
+  scroll.innerHTML=c.pages.map((_,i)=>`<figure class="reader-paper" data-reader-page="${i}" data-pdf-rotation="${c.pages[i].rotation}"><div class="rotation-surface reader-surface"></div><figcaption>${r('page')} ${i+1}</figcaption></figure>`).join('');
   const figures=[...scroll.querySelectorAll<HTMLElement>('.reader-paper')];
-  const navButtons=[...navigation.querySelectorAll<HTMLButtonElement>('[data-reader-go]')];
-  let navPage=-1;
+  const surfaces=figures.map(figure=>figure.querySelector<HTMLElement>('.reader-surface')!);
   const pageIndices = new Map(c.pages.map((page, index) => [page.id, index]));
+  const rail=mountReaderNavigation(navigation,{
+    position,pageCount:c.pages.length,dimensions:dimensionsAt,rotation:viewRotation,
+    render:c.renderPage,loadOutline:c.outline,pageIndex:id=>pageIndices.get(id),go,
+    follow:(index,target)=>{
+      go(index,target.point?rotateFraction({x:target.point[0],y:target.point[1]},viewRotation(index)):undefined);
+    },
+    bodyBusy:()=>running||refreshTimer!==0||pending.size>0,
+  });
   const searchButton = controls.querySelector<HTMLButtonElement>('#reader-search-toggle')!;
   const searchBar = document.createElement('div');
   searchBar.id = 'reader-search';
@@ -118,35 +146,27 @@ export function mountViewer(host:HTMLElement,c:Context) {
     const viewport=scroll.getBoundingClientRect();
     if(scroll.scrollTop!==pageJumpScrollTop){
       pageJumpScrollTop=undefined;
+      position.requestedPageId=undefined;
       position.page=currentPageIndex(figures.map(p=>p.getBoundingClientRect()),viewport);
     }
     pageInput.value=String(position.page+1);
-    if(navPage !== position.page) {
-      navButtons[navPage]?.removeAttribute('aria-current');
-      navPage=position.page;
-      navButtons[navPage].setAttribute('aria-current','page');
-    }
-    if(!navigation.hidden){
-      const navRect=navigation.getBoundingClientRect();
-      const buttonRect=navButtons[navPage].getBoundingClientRect();
-      if(buttonRect.top<navRect.top) navigation.scrollTop+=buttonRect.top-navRect.top;
-      if(buttonRect.bottom>navRect.bottom) navigation.scrollTop+=buttonRect.bottom-navRect.bottom;
-    }
+    rail.updateCurrent();
     if(position.fit!=='custom') {
-      const page=c.pages[position.page],d=pageDimensions(page.width,page.height,page.rotation);
+      const d=dimensionsAt(position.page);
       position.zoom=figures[position.page].clientWidth/d.width;
       zoomInput.value=String(Math.round(position.zoom*100));
     }
     zoomValue.textContent=zoomInput.value+'%';
     remembered=capture();
     position.anchor={index:remembered.index,pageId:c.pages[remembered.index].id,fx:remembered.fx,fy:remembered.fy};
+    c.positionChanged?.(position);
   }
-  const widthFor=(figure:HTMLElement)=>Math.min(2400,Math.max(500,Math.round(figure.clientWidth*devicePixelRatio)));
+  const widthFor=(index:number)=>Math.min(2400,Math.max(500,Math.round(surfaces[index].clientWidth*devicePixelRatio)));
   function enqueueVisible() {
     if(!live)return;
     const viewport=scroll.getBoundingClientRect();
     pending.clear();
-    figures.forEach((figure,index)=>{const rect=figure.getBoundingClientRect();if(rect.bottom>=viewport.top-600&&rect.top<=viewport.bottom+600&&(!figure.querySelector('img')||Number(figure.dataset.renderWidth)!==widthFor(figure)))pending.set(index,figure);});
+    figures.forEach((figure,index)=>{const rect=figure.getBoundingClientRect();if(rect.bottom>=viewport.top-600&&rect.top<=viewport.bottom+600&&(!figure.querySelector('img')||Number(figure.dataset.renderWidth)!==widthFor(index)))pending.set(index,figure);});
     void pump();
   }
   async function pump() {
@@ -155,7 +175,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
     try {
       while(pending.size&&live) {
         const [index,figure]=pending.entries().next().value!;pending.delete(index);
-        const ticket=generation,width=widthFor(figure);
+        const ticket=generation,width=widthFor(index);
         if(figure.querySelector('img')&&Number(figure.dataset.renderWidth)===width)continue;
         try {
           const data=await c.renderPage(index,width);
@@ -164,7 +184,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
           const bounds=figure.getBoundingClientRect(),viewport=scroll.getBoundingClientRect();
           if(bounds.bottom<viewport.top-600 || bounds.top>viewport.bottom+600)continue;
           const image=new Image();image.alt=`${r('page')} ${index+1}`;image.src=data;image.draggable=false;
-          figure.querySelector('img')?.remove();figure.append(image);figure.dataset.renderWidth=String(width);figure.classList.remove('render-error');
+          figure.querySelector('img')?.remove();surfaces[index].append(image);figure.dataset.renderWidth=String(width);figure.classList.remove('render-error');
           const rendered=[...scroll.querySelectorAll<HTMLElement>('.reader-paper:has(img)')];
           if(rendered.length>16) {
             rendered.sort((a,b)=>Math.abs(Number(b.dataset.readerPage)-position.page)-Math.abs(Number(a.dataset.readerPage)-position.page));
@@ -178,19 +198,20 @@ export function mountViewer(host:HTMLElement,c:Context) {
             try {
               const content=await c.pageContent(index);
               if(!live)return;
-              mountPageContent(figure,content,(target,x,y)=>{
+              mountPageContent(surfaces[index],content,()=>viewRotation(index),(target,x,y)=>{
                 const index=pageIndices.get(target);
                 if(index===undefined)return;
-                restore({index,fx:x,fy:y,vx:0,vy:0});
+                const point=rotateFraction({x,y},viewRotation(index));
+                restore({index,fx:point.x,fy:point.y,vx:0,vy:0});
                 scroll.focus({preventScroll:true});
                 updatePosition();
                 enqueueVisible();
-              });
+              },id=>{if(live && figure.isConnected)c.openWeb?.(c.pages[index].id,id);});
             } catch(error) {if(live)c.onError(error);}
           }
         } catch(error) {if(live&&ticket===generation){figure.classList.add('render-error');figure.title=String(error);c.onError(error);}}
       }
-    } finally {running=false;}
+    } finally {running=false;rail.schedule();}
   }
   function layout(anchor?:Anchor) {
     if(!live)return;
@@ -198,7 +219,8 @@ export function mountViewer(host:HTMLElement,c:Context) {
     lastViewport={width:scroll.clientWidth,height:scroll.clientHeight};
     const available={width:Math.max(100,scroll.clientWidth-16),height:Math.max(100,scroll.clientHeight)};
     for(const [index,figure] of figures.entries()) {
-      const page=c.pages[index],dimensions=pageDimensions(page.width,page.height,page.rotation);
+      const dimensions=dimensionsAt(index);
+      orientSurface(surfaces[index],viewRotation(index));
       const scale=position.fit==='custom'?position.zoom:fitScale(dimensions,available,position.fit);
       figure.style.width=`${Math.round(dimensions.width*scale)}px`;figure.style.height=`${Math.round(dimensions.height*scale)}px`;
     }
@@ -211,12 +233,14 @@ export function mountViewer(host:HTMLElement,c:Context) {
     const anchor=capture(x,y);
     position.zoom=Math.max(.1,Math.min(5,scale));position.fit='custom';layout(anchor);
   }
-  function go(index:number) {
+  function go(index:number,point?:{x:number;y:number}) {
     index=Math.max(0,Math.min(c.pages.length-1,Math.trunc(index)||0));
-    scroll.scrollTop=figures[index].offsetTop;
+    if(point)restore({index,fx:point.x,fy:point.y,vx:0,vy:0});
+    else scroll.scrollTop=figures[index].offsetTop;
     // At low zoom several pages can fit even when scrolled to the end. Keep
     // the requested page current until the viewport moves.
     position.page=index;
+    position.requestedPageId=c.pages[index].id;
     pageJumpScrollTop=scroll.scrollTop;
     updatePosition();
     enqueueVisible();
@@ -276,10 +300,11 @@ export function mountViewer(host:HTMLElement,c:Context) {
       marker.style.height = `${height * 100}%`;
       return marker;
     });
-    figures[index].append(...highlights);
+    surfaces[index].append(...highlights);
     const [left, top, width, height] = match.rectangles[0];
     if(reveal){
-      restore({index, fx: left + width / 2, fy: top + height / 2, vx: .5, vy: .4});
+      const center=rotateFraction({x:left+width/2,y:top+height/2},viewRotation(index));
+      restore({index,fx:center.x,fy:center.y,vx:.5,vy:.4});
       updatePosition();
       enqueueVisible();
     }
@@ -322,8 +347,12 @@ export function mountViewer(host:HTMLElement,c:Context) {
         JSON.stringify(match.rectangles)===JSON.stringify(previous.rectangles)) : -1;
       const after=matches.findIndex(match=>{
         const index=pageIndices.get(match.pageId)!;
-        return index>readingPage || (index===readingPage &&
-          match.rectangles[0][1]+match.rectangles[0][3]>=readingTop);
+        if(index!==readingPage)return index>readingPage;
+        const [x,y,width,height]=match.rectangles[0];
+        const angle=viewRotation(index);
+        const first=rotateFraction({x,y},angle);
+        const last=rotateFraction({x:x+width,y:y+height},angle);
+        return Math.max(first.y,last.y)>=readingTop;
       });
       activeMatch=prior>=0?prior:direction<0
         ? (after<=0?matches.length-1:after-1)
@@ -362,14 +391,21 @@ export function mountViewer(host:HTMLElement,c:Context) {
   pager.querySelector('#reader-prev')!.addEventListener('click',()=>go(position.page-1));
   pager.querySelector('#reader-next')!.addEventListener('click',()=>go(position.page+1));
   pageInput.onchange=()=>go(Number(pageInput.value)-1);
-  navigation.querySelectorAll<HTMLElement>('[data-reader-go]').forEach(button=>button.onclick=()=>go(Number(button.dataset.readerGo)));
   zoomInput.onchange=()=>changeZoom(Number(zoomInput.value)/100||1);
   controls.querySelector('#reader-minus')!.addEventListener('click',()=>changeZoom(position.zoom-.1));
   controls.querySelector('#reader-plus')!.addEventListener('click',()=>changeZoom(position.zoom+.1));
   fit.onchange=()=>{const anchor=capture();position.fit=fit.value as ViewerPosition['fit'];layout(anchor);};
-  const wheel=(event:WheelEvent)=>{if(!event.ctrlKey)return;event.preventDefault();const anchor=capture(event.clientX,event.clientY),page=c.pages[anchor.index],dimensions=pageDimensions(page.width,page.height,page.rotation);const actualScale=figures[anchor.index].clientWidth/dimensions.width;changeZoom(wheelZoom(actualScale,event.deltaY,event.deltaMode),event.clientX,event.clientY);};
+  controls.querySelectorAll<HTMLButtonElement>('[data-rotate]').forEach(button=>button.onclick=()=>{
+    const index=position.page;
+    const rotation=(viewRotation(index)+Number(button.dataset.rotate)+360)%360;
+    if(rotation)rotations.set(c.pages[index].id,rotation);
+    else rotations.delete(c.pages[index].id);
+    layout();
+    go(index);
+  });
+  const wheel=(event:WheelEvent)=>{if(!event.ctrlKey)return;event.preventDefault();const anchor=capture(event.clientX,event.clientY),dimensions=dimensionsAt(anchor.index);const actualScale=figures[anchor.index].clientWidth/dimensions.width;changeZoom(wheelZoom(actualScale,event.deltaY,event.deltaMode),event.clientX,event.clientY);};
   scroll.addEventListener('wheel',wheel,{passive:false});
-  const unbindSelection=bindReaderSelection(scroll,c.canCopy,c.editSelection,c.onError);
+  const unbindSelection=bindReaderSelection(scroll,c.canCopy,c.editSelection,c.onError,c.highlights);
   scroll.onscroll=()=>{if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;if(live){updatePosition();if(!refreshTimer)enqueueVisible();}});};
   scroll.onkeydown=event=>{
     if(event.key==='PageDown'||event.key==='PageUp'){
@@ -379,8 +415,18 @@ export function mountViewer(host:HTMLElement,c:Context) {
   };
   const resize=new ResizeObserver(()=>{if(live&&(scroll.clientWidth!==lastViewport.width||scroll.clientHeight!==lastViewport.height))layout(remembered);});
   const initialPage=position.page,initialAnchor=position.anchor;
+  // A zoomed-out viewport can contain several pages. Its anchor restores the scroll
+  // offset, while the explicit page jump (or the on-disk page number) restores the pager.
+  const requestedPage=position.requestedPageId ? pageIndices.get(position.requestedPageId)
+    : initialAnchor && !initialAnchor.pageId ? initialPage : undefined;
   layout(initialAnchor?{...initialAnchor,index:resolveAnchorIndex(initialAnchor,c.pages),vx:.5,vy:.4}:undefined);
   if(!initialAnchor)go(initialPage);
+  else if(requestedPage!==undefined){
+    position.page=requestedPage;
+    position.requestedPageId=c.pages[requestedPage].id;
+    pageJumpScrollTop=scroll.scrollTop;
+    updatePosition();
+  }
   resize.observe(scroll);enqueueVisible();
   const saved=c.search.result;
   if(saved && saved.query===searchInput.value.trim()){
@@ -404,7 +450,7 @@ export function mountViewer(host:HTMLElement,c:Context) {
       void findMatch(direction);
     },
     refreshLayout(change?:()=>void){const anchor=capture();change?.();layout(anchor);},
-    setNavigationVisible(visible:boolean){const anchor=capture();navigation.hidden=!visible;layout(anchor);},
-    dispose(){if(!live)return;updatePosition();live=false;generation++;pending.clear();clearTimeout(refreshTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();unbindSelection();scroll.removeEventListener('wheel',wheel);scroll.onscroll=null;scroll.onkeydown=null;controls.replaceChildren();pager.replaceChildren();}
+    setNavigationVisible(visible:boolean){const anchor=capture();rail.setVisible(visible);layout(anchor);},
+    dispose(){if(!live)return;updatePosition();live=false;rail.dispose();generation++;pending.clear();clearTimeout(refreshTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();unbindSelection();scroll.removeEventListener('wheel',wheel);scroll.onscroll=null;scroll.onkeydown=null;controls.replaceChildren();pager.replaceChildren();}
   };
 }

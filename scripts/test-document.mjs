@@ -10,6 +10,12 @@ test('text editor positions use page points at any display scale',()=>{
  assert.deepEqual(pagePoint({x:210,y:420},{left:10,top:20,width:400,height:600},{width:600,height:900}),{x:300,y:600});
  assert.deepEqual(pagePoint({x:-10,y:900},{left:10,top:20,width:400,height:600},{width:600,height:900}),{x:0,y:900});
 });
+test('quarter turns map screen coordinates back to the original page',()=>{
+ const page={width:600,height:900};
+ for(const [angle,fx,fy,w,h] of [[0,.25,.75,300,450],[90,.25,.25,450,300],[180,.75,.25,300,450],[270,.75,.75,450,300]]){
+   assert.deepEqual(pagePoint({x:10+w*fx,y:20+h*fy},{left:10,top:20,width:w,height:h},page,angle),{x:150,y:675});
+ }
+});
 test('prefetched pages do not change the currently visible page',()=>{
  assert.equal(currentPageIndex([{top:24,bottom:824},{top:848,bottom:1648}],{top:0,height:500}),0);
  assert.equal(currentPageIndex([{top:-810,bottom:-10},{top:14,bottom:814}],{top:0,height:500}),1);

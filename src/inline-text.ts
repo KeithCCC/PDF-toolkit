@@ -1,4 +1,5 @@
 /// <reference lib="es2022.intl" />
+import {localFraction} from './document';
 import type { TextBox } from './text-editor';
 
 type TextLine = {text:string; start:number; x:number; baseline:number; advances:number[]};
@@ -24,7 +25,7 @@ function fontFamily(family:string) {
 
 // Keep the native editing control alive across repaint, property changes and IME composition.
 export function mountInlineText(
-  surface:HTMLElement, page:PageSize, read:()=>TextBox|null,
+  surface:HTMLElement, page:PageSize, rotation:()=>number, read:()=>TextBox|null,
   layout:(box:TextBox)=>Promise<TextLine[]>, setGeometry:(geometry:Geometry)=>void,
 ) {
   const frame = surface.querySelector<HTMLElement>('.inline-frame')!;
@@ -86,7 +87,7 @@ export function mountInlineText(
       if(stamp === version && !disposed && !composing){
         lines = next;
         if(initialClick && input.selectionStart===initialClick.offset && input.selectionEnd===initialClick.offset){
-          const offset=hit(initialClick.x,initialClick.y,lines);
+          const offset=hit(initialClick,lines);
           input.setSelectionRange(offset,offset);
         }
         initialClick=null;
@@ -111,7 +112,7 @@ export function mountInlineText(
     if(!b){
       initialClick=null; caretRow=null; version++; requested=''; lines=[]; clearTimeout(timer); error.textContent=''; paint(); return;
     }
-    const scale = surface.getBoundingClientRect().width/page.width, s = b.style;
+    const scale = surface.clientWidth/page.width, s = b.style;
     frame.style.left = b.x/page.width*100+'%';
     frame.style.top = b.y/page.height*100+'%';
     frame.style.width = Math.max(0,b.width)/page.width*100+'%';
@@ -145,10 +146,14 @@ export function mountInlineText(
   input.addEventListener('blur',paint,options);
   document.addEventListener('selectionchange',()=>{if(document.activeElement===input && lines.length)paint();},options);
 
-  function hit(x:number,y:number,visual:TextLine[]) {
-    const b=current!, r=frame.getBoundingClientRect();
-    const row=Math.max(0,Math.min(visual.length-1,Math.floor((y-r.top)*b.height/r.height/(b.style.font_size*1.35))));
-    const line=visual[row], pos=(x-r.left)*b.width/r.width-line.x;
+  function framePoint(x:number,y:number) {
+    const p=localFraction({x,y},frame.getBoundingClientRect(),rotation());
+    return {x:p.x*current!.width,y:p.y*current!.height};
+  }
+  function hit(point:{x:number;y:number},visual:TextLine[]) {
+    const b=current!;
+    const row=Math.max(0,Math.min(visual.length-1,Math.floor(point.y/(b.style.font_size*1.35))));
+    const line=visual[row], pos=point.x-line.x;
     let offset=line.start, i=0;
     for(const ch of line.text){
       if(pos < (line.advances[i]+line.advances[i+1])/2)break;
@@ -183,17 +188,17 @@ export function mountInlineText(
   }
   function coversText(x:number,y:number) {
     if(!current)return false;
-    const r=frame.getBoundingClientRect();
-    const px=(x-r.left)*current.width/r.width, py=(y-r.top)*current.height/r.height;
+    const {x:px,y:py}=framePoint(x,y);
     return (lines.length?lines:estimateLines(current)).some(line=>line.text &&
       py>=line.baseline-current!.style.font_size && py<line.baseline+current!.style.font_size*.35 &&
       px>=line.x && px<=line.x+line.advances[line.advances.length-1]);
   }
   function placeCaret(x:number,y:number) {
     if(!current)return;
-    const pos=hit(x,y,lines.length?lines:estimateLines(current));
+    const point=framePoint(x,y);
+    const pos=hit(point,lines.length?lines:estimateLines(current));
     input.setSelectionRange(pos,pos);
-    initialClick=lines.length?null:{x,y,offset:pos};
+    initialClick=lines.length?null:{...point,offset:pos};
   }
   function selectRange(anchor:number,end:number) {
     input.setSelectionRange(Math.min(anchor,end),Math.max(anchor,end),end<anchor?'backward':'forward');
@@ -206,7 +211,7 @@ export function mountInlineText(
     if(!lines.length || composing || e.button!==0 || !e.isPrimary)return;
     const visual=lines;
     e.preventDefault(); initialClick=null; verticalX=null;
-    const point=hit(e.clientX,e.clientY,visual);
+    const point=hit(framePoint(e.clientX,e.clientY),visual);
     const anchor=e.shiftKey?(input.selectionDirection==='backward'?input.selectionEnd:input.selectionStart):point;
     input.focus({preventScroll:true});
     const repeat=e.timeStamp-lastPress.time<450 && Math.hypot(e.clientX-lastPress.x,e.clientY-lastPress.y)<4;
@@ -221,7 +226,7 @@ export function mountInlineText(
     input.setPointerCapture(e.pointerId);
     input.onpointermove=ev=>{
       if(ev.buttons && (ev.clientX!==e.clientX || ev.clientY!==e.clientY))
-        selectRange(anchor,hit(ev.clientX,ev.clientY,visual));
+        selectRange(anchor,hit(framePoint(ev.clientX,ev.clientY),visual));
     };
     input.onlostpointercapture=()=>{input.onpointermove=null;};
   },options);
@@ -262,9 +267,11 @@ export function mountInlineText(
     e.preventDefault();
     const handle=e.target as HTMLElement, resize=handle.classList.contains('inline-resize');
     const b=current, r=surface.getBoundingClientRect();
+    const start=localFraction({x:e.clientX,y:e.clientY},r,rotation());
     handle.setPointerCapture(e.pointerId);
     handle.onpointermove=ev=>{
-      const dx=(ev.clientX-e.clientX)*page.width/r.width, dy=(ev.clientY-e.clientY)*page.height/r.height;
+      const point=localFraction({x:ev.clientX,y:ev.clientY},r,rotation());
+      const dx=(point.x-start.x)*page.width, dy=(point.y-start.y)*page.height;
       setGeometry(resize?{...b,width:Math.max(10,Math.min(page.width-b.x,b.width+dx)),height:Math.max(10,Math.min(page.height-b.y,b.height+dy))}
         :{...b,x:Math.max(0,Math.min(page.width-b.width,b.x+dx)),y:Math.max(0,Math.min(page.height-b.height,b.y+dy))});
       update();

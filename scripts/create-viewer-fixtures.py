@@ -52,6 +52,22 @@ for index in range(100):
 doc.save(output / "100-page-reader.pdf")
 doc.close()
 
+with pdf.open() as doc:
+    for index in range(120):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), f"Navigation page {index + 1}", fontsize=24)
+        if index == 78:
+            page.set_cropbox(pdf.Rect(30, 40, 560, 780))
+            page.set_rotation(90)
+    doc.set_toc([
+        [1, "Navigation chapter", 21],
+        [2, "Section", 79, {"kind": pdf.LINK_GOTO, "page": 78, "to": pdf.Point(170, 300)}],
+        [1, "Final chapter", 120],
+    ])
+    japanese_outline_xref = doc.get_toc(simple=False)[1][3]["xref"]
+    doc.xref_set_key(japanese_outline_xref, "Title", "<feff" + "日本語の節".encode("utf-16-be").hex() + ">")
+    doc.save(output / "reader-navigation.pdf")
+
 doc = pdf.open()
 pages = []
 for index in range(2):
@@ -85,6 +101,16 @@ with pdf.open() as doc:
     doc[0].insert_link({"kind": pdf.LINK_GOTO,
                         "from": pdf.Rect(49, 65, 190, 86),
                         "page": 1, "to": pdf.Point(150, 320)})
+    for line, (label, uri) in enumerate((
+        ("Local web link", "http://127.0.0.1:39274/koharu-link-test"),
+        ("HTTPS web link", "https://example.org/koharu"),
+        ("Email", "mailto:reader@example.org"),
+        ("Relative path", "file:///C:/example.pdf"),
+    )):
+        y = 125 + line * 30
+        doc[0].insert_text((50, y), label)
+        doc[0].insert_link({"kind": pdf.LINK_URI, "from": pdf.Rect(49, y - 13, 170, y + 4), "uri": uri})
+    doc[1].insert_link({"kind": pdf.LINK_URI, "from": pdf.Rect(150, 290, 235, 318), "uri": "https://example.org/rotated"})
     doc[1].insert_text((150, 320), "日本語の文書", fontsize=20, fontname="Noto",
                        fontfile=str(root / "assets/fonts/NotoSansJP.ttf"))
     doc[1].insert_text((6, 50), "Outside CropBox", fontsize=5)

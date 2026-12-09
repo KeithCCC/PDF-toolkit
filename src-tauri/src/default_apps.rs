@@ -2,6 +2,10 @@
 use anyhow::Result;
 
 pub fn open() -> Result<()> {
+    shell_open("ms-settings:defaultapps")
+}
+
+pub(super) fn shell_open(target: &str) -> Result<()> {
     #[cfg(windows)]
     {
         #[link(name = "shell32")]
@@ -16,7 +20,7 @@ pub fn open() -> Result<()> {
             ) -> isize;
         }
         let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-        let uri: Vec<u16> = "ms-settings:defaultapps"
+        let uri: Vec<u16> = target
             .encode_utf16()
             .chain(Some(0))
             .collect();
@@ -33,8 +37,8 @@ pub fn open() -> Result<()> {
         anyhow::ensure!(
             result > 32,
             pdf_toolkit_core::i18n::choose(
-                "Windowsの既定のアプリ設定を開けませんでした",
-                "Could not open Windows Default apps settings"
+                "Windowsの既定のアプリを開けませんでした",
+                "Could not open the default Windows app"
             )
         );
         Ok(())

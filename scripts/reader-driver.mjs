@@ -7,6 +7,7 @@ export async function connectReader(port) {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
+  const closed = new Promise(resolve => ws.addEventListener('close', resolve, {once:true}));
 
   let id = 0;
   const pending = new Map();
@@ -40,5 +41,5 @@ export async function connectReader(port) {
       await send('Input.dispatchKeyEvent', {type, key, code, windowsVirtualKeyCode, modifiers});
     }
   }
-  return {send, evaluate, waitFor, key, close: () => ws.close()};
+  return {send, evaluate, waitFor, key, closed, close: () => ws.close()};
 }

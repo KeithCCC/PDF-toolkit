@@ -257,13 +257,14 @@ pub fn commit_cancellable(
     };
     let _ = e;
     s.document.mark_saved(&group, Some(target.clone()))?;
+    s.reading_sources.remove(&group.id);
     s.opened_file = Some(target.canonical_path.clone());
     s.single_save = None;
     if let Some(output) = s.document.outputs.get_mut(&group.id) {
         output.signed_original = preserves_signature;
     }
     s.signed = s.document.outputs.values().any(|o| o.signed_original);
-    Ok(json!({"snapshot":snapshot(s),"path":target.canonical_path}))
+    Ok(json!({"snapshot":snapshot(s),"path":target.canonical_path,"groupId":group.id}))
 }
 
 #[cfg(test)]
@@ -282,6 +283,31 @@ mod tests {
         documents::open_document(&mut s, &e, &path, None, false).unwrap();
         (e, dir, path, s)
     }
+    #[test]
+    fn highlight_recovers_then_saves_directly_and_as_a_copy() {
+        use pdf_toolkit_core::highlight::{Color,Highlight};
+        let (e,dir,path,mut s)=sample_session();
+        documents::set_mode(&mut s,&e,document::DocumentMode::Edit).unwrap();
+        let h=Highlight{id:model::id(),color:Color::Pink,quads:vec![[50.,100.,90.,100.,50.,82.,90.,82.]]};
+        s.project.groups[0].pages[0].highlights.push(h.clone());
+        let recovery=dir.path().join("recovery.pdftk");
+        storage::save_with_document(&recovery,&s.project,&s.sources,Some(&s.document),||Ok(())).unwrap();
+        let mut restored=documents::load_workspace(&recovery,true).unwrap();
+        assert_eq!(restored.project.groups[0].pages[0].highlights,vec![h.clone()]);
+        for copy in [false,true] {
+            let candidate=prepare(&mut restored,&e,&json!({"saveAs":copy})).unwrap();
+            let target=if copy {dir.path().join("highlight-copy.pdf")} else {path.clone()};
+            let mut args=json!({"token":candidate["token"]});
+            if copy {args["path"]=json!(target);}
+            commit(&mut restored,&e,&args).unwrap();
+            let mut reopened=Session::default();
+            documents::open_document(&mut reopened,&e,&target,None,true).unwrap();
+            assert_eq!(reopened.project.groups[0].pages[0].highlights,vec![h.clone()]);
+            documents::set_mode(&mut reopened,&e,document::DocumentMode::Edit).unwrap();
+            assert_eq!(reopened.project.groups[0].pages[0].highlights,vec![h.clone()]);
+        }
+    }
+
     #[test]
     fn cancelled_direct_save_never_publishes_or_writes_a_candidate() {
         let (e, _dir, path, mut s) = sample_session();

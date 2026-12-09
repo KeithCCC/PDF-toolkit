@@ -4,6 +4,7 @@ pub mod decorations;
 pub mod document;
 mod font_metrics;
 pub mod fonts;
+pub mod highlight;
 pub mod i18n;
 mod image_placement;
 pub mod merge_request;

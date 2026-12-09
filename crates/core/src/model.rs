@@ -26,6 +26,10 @@ pub struct Page {
     pub rotation: i32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub copy_restricted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_permission: Option<crate::document::PrintPermission>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<crate::highlight::Highlight>,
     pub comments: Vec<Comment>,
     #[serde(default)]
     pub text_edits: crate::text::PageTextEdits,
@@ -86,6 +90,9 @@ pub fn transfer(
                 .pdf_settings
                 .decorations
                 .copy_page_id(&old_id, &p.id);
+            for highlight in &mut p.highlights {
+                highlight.id = id();
+            }
             for c in &mut p.comments {
                 c.id = id();
             }

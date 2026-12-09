@@ -6,6 +6,8 @@ import pymupdf
 preview = json.loads(sys.argv[2])
 with pymupdf.open(sys.argv[1]) as doc:
     page = doc[int(sys.argv[3]) if len(sys.argv) > 3 else 0]
+    if len(sys.argv) > 4:
+        assert page.rotation == int(sys.argv[4]), (page.rotation, sys.argv[4])
     spans = [
         span for block in page.get_text("dict")["blocks"]
         for line in block.get("lines", []) for span in line["spans"]
